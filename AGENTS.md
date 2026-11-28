@@ -1,7 +1,8 @@
-# Работа с документацией Jarvis
+# Jarvis agent guide
 
-Начинайте работу в новой сессии с [карты документации](docs/README.md) и [договорённостей проекта](docs/decisions.md). По карте откройте ТЗ, план или руководство для своей задачи.
+Start with the [docs map](docs/README.md) and [project decisions](docs/decisions.md). For the cinema migration, open the [task plan](docs/plans/cinema-to-workflow.md), find your K-number, and check its dependencies on `codex/cinema-to-workflow`.
 
-- Когда заказчик меняет правило, обновите запись в реестре и затронутые разделы ТЗ или плана в том же изменении. Предложение остаётся в ТЗ до принятия решения.
-- Когда меняется работающее поведение, обновите соответствующее руководство. По коду и тестам проверяйте, что уже реализовано. В карте указан статус каждого документа.
-- Новые документы размещайте по правилам из карты. При переносе или удалении исправьте входящие ссылки, включая корневой README.
+- Track status, completed items, test results, and blockers in your task card. Commit the updated card with the work. Use the [local Docker test guide](docs/guides/local-testing.md).
+- When a decision changes, update the register and affected spec or plan in the same change. Keep proposals in the spec until accepted.
+- Verify current behavior against code and tests. Update the relevant guide when behavior changes.
+- Follow the docs map when adding files. Fix incoming links, including the root README, when moving or deleting a document.
