@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { fetchTelegram } from './telegram-fetch.ts';
+import { telegramFailure } from './telegram-error.ts';
+import { networkReason } from './webhook.ts';
 
 type DeliveryCode = 'transient' | 'rejected' | 'uncertain';
 
 export class TelegramDeliveryError extends Error {
   readonly code: DeliveryCode;
 
-  constructor(code: DeliveryCode) {
-    // Fetch errors and Bot API descriptions can include the token or private metadata.
-    super(`Telegram delivery: ${code}`);
+  constructor(code: DeliveryCode, detail='') {
+    super(detail || `Telegram delivery: ${code}`);
     this.name = 'TelegramDeliveryError';
     this.code = code;
   }
@@ -74,17 +75,19 @@ function privatePeer(chat: unknown, peerId: string): boolean {
 interface TelegramAnswer {
   response: Response;
   payload: unknown;
+  method: string;
 }
 
-function returnedMessage({ response, payload }: TelegramAnswer, ambiguous: DeliveryCode): Record<string, unknown> {
+function returnedMessage({ response, payload, method }: TelegramAnswer, ambiguous: DeliveryCode, token:string): Record<string, unknown> {
+  const failure=(code:DeliveryCode)=>new TelegramDeliveryError(code,telegramFailure(method,response.status,payload,token));
   if (record(payload) && payload.ok === false && payload.error_code === response.status) {
-    if (response.status === 429) throw new TelegramDeliveryError('transient');
+    if (response.status === 429) throw failure('transient');
     if (response.status >= 400 && response.status < 500 && response.status !== 408) {
-      throw new TelegramDeliveryError('rejected');
+      throw failure('rejected');
     }
   }
   if (!response.ok || !record(payload) || payload.ok !== true || !record(payload.result)) {
-    throw new TelegramDeliveryError(ambiguous);
+    throw failure(ambiguous);
   }
   return payload.result;
 }
@@ -93,7 +96,8 @@ async function sendPinned(
   token: string, peerId: string, method: 'sendDocument' | 'sendMessage', body: FormData | URLSearchParams,
   fetchImpl: typeof fetch, peerUsername?: string,
 ): Promise<Record<string, unknown>> {
-  if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(token) || !validPeer(peerId)) throw new TelegramDeliveryError('rejected');
+  if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(token) || !validPeer(peerId))
+    throw new TelegramDeliveryError('rejected','Запрос не отправлен · недопустимый формат токена Jarvis или ID Filmobot');
   body.set('chat_id', peerId);
   const signal = AbortSignal.timeout(telegramTimeoutMs);
   async function post(method: 'sendDocument' | 'sendMessage', form: FormData | URLSearchParams, ambiguous: DeliveryCode): Promise<TelegramAnswer> {
@@ -101,9 +105,9 @@ async function sendPinned(
       const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST', body: form, redirect: 'error', signal,
       });
-      return { response, payload: await response.json() };
-    } catch {
-      throw new TelegramDeliveryError(ambiguous);
+      return { response, method, payload: await response.json().catch(()=>null) };
+    } catch (error) {
+      throw new TelegramDeliveryError(ambiguous,'Telegram '+method+' · '+(networkReason(error)??'HTTP-ответ не получен'));
     }
   }
 
@@ -113,14 +117,14 @@ async function sendPinned(
       reply.payload.description === 'Bad Request: chat not found') {
     // A username can change owners. Only a neutral greeting may be sent to that address.
     const greeting = new URLSearchParams({ chat_id: peerUsername, text: 'Hello.' });
-    const opened = returnedMessage(await post('sendMessage', greeting, 'transient'), 'transient');
-    if (!privatePeer(opened.chat, peerId)) throw new TelegramDeliveryError('rejected');
+    const opened = returnedMessage(await post('sendMessage', greeting, 'transient'), 'transient',token);
+    if (!privatePeer(opened.chat, peerId)) throw new TelegramDeliveryError('rejected','Telegram sendMessage · ID чата по username не совпал с ID Filmobot');
     reply = await post(method, body, 'uncertain');
   }
-  const message = returnedMessage(reply, 'uncertain');
+  const message = returnedMessage(reply, 'uncertain',token);
   if (!privatePeer(message.chat, peerId) ||
       typeof message.message_id !== 'number' || !Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
-    throw new TelegramDeliveryError('uncertain');
+    throw new TelegramDeliveryError('uncertain','Telegram '+method+' · ответ не подтвердил ID получателя или сообщения');
   }
   return message;
 }
@@ -157,7 +161,7 @@ export async function sendFilmobotPing(token:string,peer:string,id:string,http=f
   if (!commandId.test(id)) throw new Error('Некорректный ID проверки');
   const text='jarvis.ping/1 '+id;
   const message=await sendPinned(token,peer,'sendMessage',new URLSearchParams({text}),http,username);
-  if (message.text!==text) throw new TelegramDeliveryError('uncertain');
+  if (message.text!==text) throw new TelegramDeliveryError('uncertain','Telegram sendMessage · возвращённый текст не совпал с отправленным ping');
 }
 
 export function filmobotPong(update:unknown,peer:string) {

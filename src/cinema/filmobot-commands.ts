@@ -65,7 +65,7 @@ export class FilmobotCommands {
           accepted=true;
         }
         catch (err) {
-          console.warn('Telegram не подтвердил отправку Filmobot',JSON.stringify({...context,reason:err instanceof TelegramDeliveryError?err.code:'unknown'}));
+          console.warn('Telegram не подтвердил отправку Filmobot',JSON.stringify({...context,reason:err instanceof TelegramDeliveryError?err.message:'unknown'}));
           if (err instanceof TelegramDeliveryError && err.code==='rejected' && claim.rows[0]!.tries===1)
             await this.pool.query('UPDATE jarvis_filmobot_commands SET refused=true WHERE command=$1 AND reply IS NULL',[run.command]);
         }

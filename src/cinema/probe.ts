@@ -108,7 +108,7 @@ export class CinemaProbe {
       note('Telegram принял ping для Filmobot');
     }
     catch(error) {
-      note(error instanceof TelegramDeliveryError && error.code==='rejected'?'Telegram отклонил отправку ping':'Подтверждение отправки ping не получено');
+      note(error instanceof TelegramDeliveryError?error.message:'Подтверждение отправки ping не получено');
       if(error instanceof TelegramDeliveryError && error.code==='rejected')return false;
     }
     note('Ожидаем pong от Filmobot через webhook Jarvis');

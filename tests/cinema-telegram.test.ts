@@ -44,6 +44,16 @@ function deliveryCode(code: TelegramDeliveryError['code']) {
     !error.message.includes(token) && error.cause === undefined;
 }
 
+test('диагностика сохраняет ответ Bot API, retry_after и HTTP-статус прокси', async()=>{
+  const invalid=Response.json({ok:false,error_code:429,description:'Too Many Requests: '+token+'\nhttps://proxy.invalid/secret',
+    parameters:{retry_after:3}},{status:429});
+  const send=(response:Response)=>sendTorrentDocument(token,peer,command,digest,bytes,async()=>response);
+  await assert.rejects(send(invalid),(e:TelegramDeliveryError)=>e.code==='transient' &&
+    e.message==='Telegram sendDocument · HTTP 429 · error_code=429 · Too Many Requests: [скрыто] [URL] · retry_after=3 с');
+  await assert.rejects(send(new Response('<html>secret</html>',{status:502})),(e:TelegramDeliveryError)=>
+    e.code==='uncertain' && e.message==='Telegram sendDocument · HTTP 502 · ответ без описания ошибки Bot API');
+});
+
 test('при первом контакте только приветствие идёт по username, обе попытки отправки файла адресованы числовому ID', async () => {
   const username = '@cinema_bot';
   const missing = () => Response.json({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }, { status: 400 });

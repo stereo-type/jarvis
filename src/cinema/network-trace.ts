@@ -8,6 +8,7 @@ import { networkInterfaces } from 'node:os';
 import { promisify } from 'node:util';
 import { EnvHttpProxyAgent } from 'undici';
 import { networkReason, receiptPath } from './webhook.ts';
+import { telegramDescription, telegramFailure } from './telegram-error.ts';
 
 export type Note=(message:string)=>void;
 const exec=promisify(execFile);
@@ -159,9 +160,8 @@ export async function traceTelegram(side:'app'|'worker',env:NodeJS.ProcessEnv,no
       const options={method:'POST',redirect:'error' as const,signal:AbortSignal.timeout(10000),dispatcher};
       const result=await fetch('https://'+host+'/bot'+token+'/'+method,options);
       note('Telegram '+method+' · HTTP '+result.status+' · '+(Date.now()-begin)+' мс');
-      if(!result.ok) {await result.body?.cancel();return false;}
-      const data=await result.json();
-      if(data?.ok!==true) {note('Telegram не подтвердил вызов '+method);return false;}
+      const data=await result.json().catch(()=>null);
+      if(!result.ok || data?.ok!==true) {note(telegramFailure(method,result.status,data,token));return false;}
       if(side==='worker'){
         const ok=data.result?.is_bot===true && String(data.result.id)===token.split(':')[0];
         note(ok?'Telegram подтвердил токен бота Jarvis':'Ответ getMe не соответствует боту Jarvis');
@@ -173,9 +173,8 @@ export async function traceTelegram(side:'app'|'worker',env:NodeJS.ProcessEnv,no
       if(Number.isSafeInteger(data.result?.pending_update_count))note('Telegram · ожидающих доставки обновлений '+data.result.pending_update_count);
       if(Number.isSafeInteger(data.result?.last_error_date)){
         const date=new Date(data.result.last_error_date*1000);
-        const raw=String(data.result.last_error_message??'');
-        const reason=/\b[45]\d\d\b/.exec(raw)?.[0];
-        if (Number.isFinite(date.getTime()))note('Последняя ошибка доставки Telegram → Jarvis · '+date.toISOString()+(reason?' · HTTP '+reason:''));
+        const reason=telegramDescription(data.result.last_error_message,token,env.JARVIS_CINEMA_WEBHOOK_SECRET??'');
+        if (Number.isFinite(date.getTime()))note('Последняя ошибка доставки Telegram → Jarvis · '+date.toISOString()+(reason?' · '+reason:''));
       }
       return matches;
     });

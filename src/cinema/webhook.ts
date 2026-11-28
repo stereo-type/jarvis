@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fetchTelegram } from './telegram-fetch.ts';
+import { telegramFailure } from './telegram-error.ts';
 
 export const receiptPath = '/telegram/cinema/receipt';
 export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string; checkedAt?:string};
@@ -83,10 +84,10 @@ export async function registerCinemaWebhook(env:NodeJS.ProcessEnv, http:typeof f
           reason=' Telegram не смог определить IP публичного домена Jarvis.';
         if (res.status===401) reason=' Telegram отклонил токен Jarvis.';
         if (res.status===407) reason=' Прокси требует авторизацию.';
-        throw new WebhookSetupError(stage+' — запрос к Telegram вернул HTTP '+res.status+'.'+reason);
+        throw new WebhookSetupError(stage+' — '+telegramFailure(method,res.status,body,token,secret)+'.'+reason);
       }
       const data = await res.json() as {ok?:boolean;result?:unknown}|null;
-      if (data?.ok!==true) throw new WebhookSetupError(stage+' — некорректный ответ Telegram.');
+      if (data?.ok!==true) throw new WebhookSetupError(stage+' — '+telegramFailure(method,res.status,data,token,secret));
       return data.result;
     } catch (err) {
       if (err instanceof WebhookSetupError) throw err;

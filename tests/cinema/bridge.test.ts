@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
 import { CinemaBridge, type CinemaAdapters } from '../../src/cinema/bridge.ts';
 import { downloadTorrent,searchReleases,TrackerError } from '../../src/cinema/rutor.ts';
-import { sendCinemaCommand,sendTorrentDocument } from '../../src/cinema/telegram.ts';
+import { sendCinemaCommand,sendFilmobotPing,sendTorrentDocument } from '../../src/cinema/telegram.ts';
 import { receiptPath } from '../../src/cinema/webhook.ts';
 import { Runner } from '../../src/runner/engine.ts';
 import { migrate } from '../../src/runner/storage.ts';
@@ -93,6 +93,22 @@ test('ручной ping из worker до разрешённого Filmobot и po
   assert.deepEqual([report.app,report.worker],['ok','ok']);
   assert.match(report.events.at(-1).message,/Pong получен/);
   assert.equal(report.events.filter((e:{message:string})=>e.message.includes('Отправляем служебный')).length,1);
+});
+
+test('журнал Mini App показывает ответ sendMessage при отключённой связи между ботами',async t=>{
+  const pool=new Pool({connectionString:process.env.DATABASE_URL});
+  t.after(()=>pool.end());
+  await migrate(pool);
+  await pool.query("UPDATE jarvis_cinema_probe SET started=now()-interval '2 minutes'");
+  const probe=new CinemaProbe(pool,env,async()=>true,(bot,peer,id)=>sendFilmobotPing(bot,peer,id,async()=>
+    Response.json({ok:false,error_code:400,description:'Bad Request: USER_BOT_TO_BOT_DISABLED'},{status:400})));
+  const {login}=await miniApp(t,pool,new Runner(pool,env),()=>true,probe);
+  const api=await login(42);
+  const {id}=await api('/api/cinema/ping',{});
+  await probe.run('worker');
+  const report=await api('/api/cinema/ping/'+id);
+  assert.equal(report.worker,'failed');
+  assert.equal(report.events.at(-1).message,'Telegram sendMessage · HTTP 400 · error_code=400 · Bad Request: USER_BOT_TO_BOT_DISABLED');
 });
 
 test('Mini App → RuTor → Telegram document → Filmobot watch folder → authenticated receipt after restart and redelivery',async t=>{
