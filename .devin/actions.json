@@ -8,5 +8,15 @@
     "confirm": true,
     "output": true,
     "timeout": 600
+  },
+  {
+    "id": "check-telegram",
+    "label": "Проверка связи",
+    "icon": "📨",
+    "cmd": "bash /docker/jarvis.ai.kilop.ru/check-telegram.sh",
+    "host": true,
+    "confirm": false,
+    "output": true,
+    "timeout": 60
   }
 ]

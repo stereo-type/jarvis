@@ -42,21 +42,26 @@ if [ -f "$ENV_SRC" ]; then
   chmod 600 .env
 fi
 
-# 2. git pull; если в репо обновилась копия скрипта — перезапуск с неё.
+# 2. git pull + синк deploy-файлов на хост (канон — репо, рабочие
+#    копии лежат ВНЕ клона в /docker/jarvis.ai.kilop.ru/).
 if [ "${1:-}" != "--no-pull" ]; then
   git pull --ff-only
+  # сперва сам скрипт: при расхождении — обновить и перезапуститься
+  # (до синка остальных, чтобы не править $SELF из-под себя).
   if [ -f "$REPO_SELF" ] && ! cmp -s "$REPO_SELF" "$SELF"; then
     cp "$REPO_SELF" "$SELF"
     exec bash "$SELF" --no-pull
   fi
 fi
+# остальные deploy-файлы — синк при каждом запуске (в т.ч. после
+# перезапуска с --no-pull)
+for f in compose.egress.yaml check-telegram.sh; do
+  src="$APP/deploy/$f"; dst="/docker/jarvis.ai.kilop.ru/$f"
+  if [ -f "$src" ] && ! cmp -s "$src" "$dst"; then cp "$src" "$dst"; fi
+done
 SHA=$(git log -1 --format=%h)
 
 # 3. Пересборка + recreate (env применяется только при recreate).
-#    egress-оверлей подхватываем из репо, если он появился/изменился.
-if [ -f "$REPO_EGRESS" ] && ! cmp -s "$REPO_EGRESS" "$EGRESS"; then
-  cp "$REPO_EGRESS" "$EGRESS"
-fi
 FILES=(-f compose.yaml -f compose.proxy.yaml)
 [ -f "$EGRESS" ] && FILES+=(-f "$EGRESS")
 docker compose "${FILES[@]}" up -d --build --force-recreate --wait
