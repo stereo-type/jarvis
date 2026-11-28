@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import { CinemaBridge, type CinemaAdapters } from '../../src/cinema/bridge.ts';
 import { downloadTorrent,searchReleases,TrackerError } from '../../src/cinema/rutor.ts';
 import { sendCinemaCommand,sendFilmobotPing,sendTorrentDocument } from '../../src/cinema/telegram.ts';
+import { pollCinemaUpdates } from '../../src/cinema/updates.ts';
 import { receiptPath } from '../../src/cinema/webhook.ts';
 import { Runner } from '../../src/runner/engine.ts';
 import { migrate } from '../../src/runner/storage.ts';
@@ -79,7 +80,9 @@ test('ручной ping из worker до разрешённого Filmobot и po
     assert.equal((await pool.query('SELECT pong FROM jarvis_cinema_probe')).rows[0].pong,null);
     assert.equal(await webhook(result.text),200);
   });
-  const {login,webhook}=await miniApp(t,pool,new Runner(pool,env),()=>true,probe);
+  const runner=new Runner(pool,env);
+  await runner.cinema.setReplyRouteReady(true);
+  const {login,webhook}=await miniApp(t,pool,runner,()=>true,probe);
   const api=await login(42);
   const other=await login(43);
   const {id}=await api('/api/cinema/ping',{});
@@ -102,7 +105,9 @@ test('журнал Mini App показывает ответ sendMessage при �
   await pool.query("UPDATE jarvis_cinema_probe SET started=now()-interval '2 minutes'");
   const probe=new CinemaProbe(pool,env,async()=>true,(bot,peer,id)=>sendFilmobotPing(bot,peer,id,async()=>
     Response.json({ok:false,error_code:400,description:'Bad Request: USER_BOT_TO_BOT_DISABLED'},{status:400})));
-  const {login}=await miniApp(t,pool,new Runner(pool,env),()=>true,probe);
+  const runner=new Runner(pool,env);
+  await runner.cinema.setReplyRouteReady(true);
+  const {login}=await miniApp(t,pool,runner,()=>true,probe);
   const api=await login(42);
   const {id}=await api('/api/cinema/ping',{});
   await probe.run('worker');
@@ -295,14 +300,32 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   assert.deepEqual(readReply(exchanges[1]!), searchReply);
   assert.deepEqual(exchanges[1]!.searches, search.searches);
   assert.deepEqual(localQueries, ['No results','Webhook offline', query]);
-  assert.equal(await webhook(search.text), 200);
-  assert.equal(await webhook(search.text), 200);
+  // The old deployment timed out and rotated the run command before Telegram delivered the result.
+  await pool.query('UPDATE jarvis_filmobot_commands SET deadline=now() WHERE command=$1',[search.command.id]);
+  await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1',[id]);
+  await runner.tick();
+  assert.equal((await api(path)).step,'failure');
+  await pool.query('UPDATE jarvis_runs SET command=gen_random_uuid() WHERE id=$1',[id]);
+  const stop=new AbortController();
+  await pollCinemaUpdates(env,stop.signal,update=>runner.cinema.receive(update),async()=>{},async(url,init)=>{
+    if (String(url).endsWith('/getWebhookInfo')) return Response.json({ok:true,result:{url:''}});
+    const body=JSON.parse(String(init?.body));
+    if (body.offset===undefined) {
+      const message={chat:{type:'private',id:2000},from:{id:2000,is_bot:true},text:search.text};
+      return Response.json({ok:true,result:[{update_id:81,message},{update_id:82,message}]});
+    }
+    assert.equal(body.offset,83);
+    stop.abort();
+    return Response.json({ok:true,result:[]});
+  });
   await runner.tick();
   await runner.tick();
   const choice = await api(path);
   assert.equal(choice.step, 'choose');
   assert.equal(choice.executor, 'filmobot');
-  assert.deepEqual(choice.choices, [{value: 'rutor:17', label: query, details: {size: '1 B', seeds: 3}}]);
+  assert.equal(choice.choices.length,5);
+  assert.deepEqual(choice.choices[0], {value:'rutor:17',label:query,details:{size:'1 B',seeds:3}});
+  assert.equal(exchanges.length,2);
   const select = {step: 'choose', event: 'select', data: {value: 'rutor:17'}};
   const other = await login(43);
   await assert.rejects(other(path), /404/);

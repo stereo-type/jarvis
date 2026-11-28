@@ -9,7 +9,7 @@ const labels = {query:'Ожидает запроса',search:'Идёт поис�
 const trackerIssues = {
   AWAITING_FILMOBOT:'Ожидаем ответ Filmobot.',
   FILMOBOT_COMMAND_REJECTED:'Telegram отклонил команду для Filmobot. Проверьте ID ботов и режим общения между ботами.',
-  FILMOBOT_REPLY_ROUTE_UNAVAILABLE:'Jarvis не отправил запрос в Filmobot, потому что ещё не мог получить его ответ через Telegram.',
+  FILMOBOT_REPLY_ROUTE_UNAVAILABLE:'За время ожидания Jarvis не смог подключиться к очереди ответов Telegram.',
   FILMOBOT_SEARCH_NO_REPLY:'Filmobot не прислал результат. Проверьте подключение Telegram и обновление Filmobot.',
   FILMOBOT_SEARCH_UNAVAILABLE:'Filmobot тоже не смог получить выдачу RuTor.',
   RUTOR_RESET:'Соединение с RuTor оборвалось.',

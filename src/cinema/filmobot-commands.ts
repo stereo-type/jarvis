@@ -110,13 +110,22 @@ export class FilmobotCommands {
       AND request->>'op'=$3 AND tries>0 AND (reply IS NULL OR reply->>'code'='HANDOFF_UNCERTAIN')
       AND (request->>'op'<>'search' OR (request->>'limit')::integer>=$5)`,
       [reply.id,peer,reply.op,reply,count]);
-    if(saved.rowCount) await this.wake(reply.id);
+    if (saved.rowCount) console.info('Jarvis сохранил ответ Filmobot',
+      JSON.stringify({command:reply.id,op:reply.op,result:reply.ok?'ok':reply.code,...(reply.ok && reply.op==='search'?{count}:{})}));
+    // Re-delivery can follow a crash between persisting the reply and waking the run.
+    await this.wake(reply.id);
     return true;
   }
 
   async wake(command:string) {
-    await this.pool.query(`UPDATE jarvis_runs r SET step=c.step,status='ready',due=now() FROM jarvis_filmobot_commands c
-      WHERE c.command=$1 AND r.id=c.run AND r.command=c.command AND r.lease IS NULL AND c.reply IS NOT NULL AND
-      (r.status='ready' OR r.status='done' AND c.request->>'op'='select' AND c.reply->>'code' IS DISTINCT FROM 'HANDOFF_UNCERTAIN')`,[command]);
+    await this.pool.query(`UPDATE jarvis_runs r SET step=c.step,command=c.command,status='ready',due=now() FROM jarvis_filmobot_commands c
+      WHERE c.command=$1 AND r.id=c.run AND r.lease IS NULL AND c.reply IS NOT NULL AND (
+        r.command=c.command AND (r.status='ready' OR r.status='done' AND c.request->>'op'='select'
+          AND c.reply->>'code' IS DISTINCT FROM 'HANDOFF_UNCERTAIN')
+        OR r.status='done' AND c.request->>'op'='search' AND c.reply->>'ok'='true'
+          AND (c.reply->>'expiresAt')::timestamptz>now() AND NOT (r.outputs ? c.step)
+          AND (SELECT a.command FROM jarvis_attempts a WHERE a.run=r.id ORDER BY a.started DESC LIMIT 1)=c.command
+          AND EXISTS (SELECT 1 FROM jarvis_attempts a WHERE a.run=r.id AND a.command=c.command
+            AND a.outcome='FILMOBOT_SEARCH_NO_REPLY'))`,[command]);
   }
 }

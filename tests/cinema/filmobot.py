@@ -40,7 +40,8 @@ class TelegramFixture:
 
     async def search(self, query, limit):
         self.searches.append({"query": query, "limit": limit})
-        return [REMOTE_RELEASE]
+        return [REMOTE_RELEASE, *(Release(i, f"Матрица {i}", "1 GB", 5, 1, REMOTE_RELEASE.info_hash)
+                                  for i in range(18, 18 + limit - 1))]
 
     def prepare_torrent(self, release, folder):
         assert release == REMOTE_RELEASE

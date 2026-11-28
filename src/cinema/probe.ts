@@ -62,10 +62,12 @@ export class CinemaProbe {
     let ok=false;
     try {
       note('Проверка началась в контейнере '+side);
+      let inboxReady=true;
       if(side==='app') {
         const state=await this.pool.query(`SELECT ready FROM jarvis_filmobot_routes WHERE bot=$1 AND peer=$2`,
           [this.env.JARVIS_BOT_TOKEN?.split(':')[0]??'',this.env.JARVIS_FILMOBOT_ID??'']);
-        note(state.rows[0]?.ready?'Очередь · Jarvis разрешил отправку команд':'Очередь · Jarvis ждёт регистрации адреса для ответов');
+        inboxReady=state.rows[0]?.ready===true;
+        note(inboxReady?'Очередь · Jarvis разрешил отправку команд':'Очередь · Jarvis подключает getUpdates для ответов');
         const current=await this.pool.query(`SELECT c.tries,c.accepted_at,c.deadline FROM jarvis_cinema_probe p
           JOIN jarvis_runs r ON r.actor=p.actor JOIN jarvis_filmobot_commands c ON c.run=r.id AND c.command=r.command
           WHERE p.id=$1 AND r.status='ready' AND c.reply IS NULL ORDER BY c.deadline DESC LIMIT 1`,[probeId]);
@@ -73,7 +75,7 @@ export class CinemaProbe {
         if(job)note('Последний активный запрос · попыток отправки '+job.tries+' · Telegram '+
           (job.accepted_at?'подтвердил приём':'ещё не подтвердил приём'));
       }
-      ok=await this.trace(side,this.env,note);
+      ok=await this.trace(side,this.env,note) && inboxReady;
       if(side==='worker' && ok)ok=await this.roundTrip(probeId,note);
       else if(side==='worker')note('Ping до Filmobot пропущен · worker не подтвердил доступ к Bot API');
     } catch {
@@ -96,7 +98,7 @@ export class CinemaProbe {
       const row=await this.pool.query(`SELECT app FROM jarvis_cinema_probe WHERE id=$1 AND ${live}`,[id]);
       if(row.rows[0]?.app==='ok')break;
       if(!row.rowCount || row.rows[0]?.app==='failed' || Date.now()>=until) {
-        note('Ping пропущен · app не подтвердил адрес для ответа Filmobot');return false;
+        note('Ping пропущен · app не подтвердил приём ответов Filmobot');return false;
       }
       await sleep(400);
     }
@@ -111,7 +113,7 @@ export class CinemaProbe {
       note(error instanceof TelegramDeliveryError?error.message:'Подтверждение отправки ping не получено');
       if(error instanceof TelegramDeliveryError && error.code==='rejected')return false;
     }
-    note('Ожидаем pong от Filmobot через webhook Jarvis');
+    note('Ожидаем pong от Filmobot через getUpdates');
     const timeout=Date.now()+15000;
     do {
       const row=await this.pool.query(`SELECT pong,ping_started FROM jarvis_cinema_probe WHERE id=$1 AND ${live}`,[id]);

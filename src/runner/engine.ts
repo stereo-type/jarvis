@@ -260,7 +260,7 @@ export class Runner {
     } else {
       const uncertain = delivery ? response.code==='HANDOFF_UNCERTAIN' : op.method === 'post' && (run.uncertain || response.ambiguous);
       const dest = errorPort(uncertain ? 'HANDOFF_UNCERTAIN' : response.code);
-      const lateReceipt = delivery && uncertain && def.graph.nodes.get(dest)?.type === 'ui.result';
+      const lateReceipt = (delivery && uncertain || search && response.code==='FILMOBOT_SEARCH_NO_REPLY') && def.graph.nodes.get(dest)?.type === 'ui.result';
       await this.advance(run, def, dest, undefined, false, lateReceipt);
       if (lateReceipt) await this.cinema.wake(run.command);
     }

@@ -1,11 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { fetchTelegram } from './telegram-fetch.ts';
-import { telegramFailure } from './telegram-error.ts';
 
 export const receiptPath = '/telegram/cinema/receipt';
 export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string; checkedAt?:string};
-
-export class WebhookSetupError extends Error {}
 
 export function networkReason(error:unknown,depth=0):string|undefined {
   if (!(error instanceof Error) || depth>5) return;
@@ -55,51 +51,4 @@ export function checkSecret(secret: string, value: string | string[] | undefined
   const expected = Buffer.from(secret);
   const actual = Buffer.from(value);
   return actual.length===expected.length && timingSafeEqual(actual,expected);
-}
-
-// Telegram has a single update consumer per bot. An existing webhook on another URL belongs to its owner.
-export async function registerCinemaWebhook(env:NodeJS.ProcessEnv, http:typeof fetch=fetchTelegram) {
-  const token = env.JARVIS_BOT_TOKEN;
-  const secret = cinemaWebhookSecret(env);
-  const peer = env.JARVIS_FILMOBOT_ID ?? '';
-  const url = URL.parse(env.JARVIS_PUBLIC_URL ?? '');
-  if (!url || url.protocol!=='https:' || url.username || url.password || url.pathname!=='/' || url.search || url.hash)
-    throw new WebhookSetupError('Для передачи укажите HTTPS-домен Jarvis в JARVIS_PUBLIC_URL.');
-  if (!token || !/^[1-9]\d*$/.test(peer) || peer===token.split(':')[0])
-    throw new WebhookSetupError('Проверьте JARVIS_FILMOBOT_ID на Ubuntu. Нужен числовой ID Filmobot.');
-  if (!secret || !/^[a-zA-Z0-9_-]{16,256}$/.test(secret))
-    throw new WebhookSetupError('Задайте JARVIS_CINEMA_WEBHOOK_SECRET на Ubuntu согласно .env.example.');
-  url.pathname = receiptPath;
-  const api = async (method:'getWebhookInfo'|'setWebhook',params:object) => {
-    const stage=method==='getWebhookInfo'?'Проверка адреса для ответов Filmobot':'Регистрация адреса для ответов Filmobot';
-    try {
-      const res = await http('https://api.telegram.org/bot'+token+'/'+method,{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},body:JSON.stringify(params)
-      });
-      if (!res.ok) {
-        const body=await res.json().catch(()=>null) as {description?:unknown}|null;
-        const description=typeof body?.description==='string'?body.description:'';
-        let reason='';
-        if (method==='setWebhook' && /bad webhook: failed to resolve host/i.test(description))
-          reason=' Telegram не смог определить IP публичного домена Jarvis.';
-        if (res.status===401) reason=' Telegram отклонил токен Jarvis.';
-        if (res.status===407) reason=' Прокси требует авторизацию.';
-        throw new WebhookSetupError(stage+' — '+telegramFailure(method,res.status,body,token,secret)+'.'+reason);
-      }
-      const data = await res.json() as {ok?:boolean;result?:unknown}|null;
-      if (data?.ok!==true) throw new WebhookSetupError(stage+' — '+telegramFailure(method,res.status,data,token,secret));
-      return data.result;
-    } catch (err) {
-      if (err instanceof WebhookSetupError) throw err;
-      const reason=networkReason(err) ?? (err instanceof SyntaxError?'получен ответ не в формате JSON':'не удалось получить ответ');
-      throw new WebhookSetupError(stage+' — при обращении к api.telegram.org '+reason+'.');
-    }
-  };
-  const current = await api('getWebhookInfo',{}) as {url:string};
-  if (typeof current?.url!=='string') throw new WebhookSetupError('Telegram вернул некорректные сведения об адресе для ответов Filmobot.');
-  if (current.url && current.url!==url.href) {
-    throw new WebhookSetupError('У бота уже зарегистрирован другой webhook. Проверьте токен Jarvis.');
-  }
-  if (await api('setWebhook',{url:url.href,secret_token:secret,allowed_updates:['message'],drop_pending_updates:false})!==true)
-    throw new WebhookSetupError('Telegram не подтвердил регистрацию адреса для ответов Filmobot.');
 }

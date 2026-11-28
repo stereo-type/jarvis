@@ -7,7 +7,7 @@ import { connect, isIP, type Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { promisify } from 'node:util';
 import { EnvHttpProxyAgent } from 'undici';
-import { networkReason, receiptPath } from './webhook.ts';
+import { networkReason } from './webhook.ts';
 import { telegramDescription, telegramFailure } from './telegram-error.ts';
 
 export type Note=(message:string)=>void;
@@ -167,16 +167,15 @@ export async function traceTelegram(side:'app'|'worker',env:NodeJS.ProcessEnv,no
         note(ok?'Telegram подтвердил токен бота Jarvis':'Ответ getMe не соответствует боту Jarvis');
         return ok;
       }
-      const expected=URL.parse(env.JARVIS_PUBLIC_URL??'');
-      const matches=Boolean(expected && data.result?.url===new URL(receiptPath,expected).href);
-      note(!data.result?.url?'Webhook · адрес для ответов отсутствует':matches?'Webhook · адрес Jarvis зарегистрирован':'Webhook · зарегистрирован другой адрес');
+      const polling=data.result?.url==='';
+      note(polling?'getUpdates · входящие сообщения забирает Jarvis':'Telegram ещё настроен на доставку через webhook');
       if(Number.isSafeInteger(data.result?.pending_update_count))note('Telegram · ожидающих доставки обновлений '+data.result.pending_update_count);
-      if(Number.isSafeInteger(data.result?.last_error_date)){
+      if(!polling && Number.isSafeInteger(data.result?.last_error_date)){
         const date=new Date(data.result.last_error_date*1000);
         const reason=telegramDescription(data.result.last_error_message,token,env.JARVIS_CINEMA_WEBHOOK_SECRET??'');
         if (Number.isFinite(date.getTime()))note('Последняя ошибка доставки Telegram → Jarvis · '+date.toISOString()+(reason?' · '+reason:''));
       }
-      return matches;
+      return polling;
     });
   } catch(error){note('Запрос к Telegram завершился ошибкой · '+failure(error));return false;}
   finally {
