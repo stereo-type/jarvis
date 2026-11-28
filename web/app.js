@@ -9,7 +9,7 @@ const labels = {query:'Ожидает запроса',search:'Идёт поис�
 const trackerIssues = {
   AWAITING_FILMOBOT:'Ожидаем ответ Filmobot.',
   FILMOBOT_COMMAND_REJECTED:'Telegram отклонил команду для Filmobot. Проверьте ID ботов и режим общения между ботами.',
-  FILMOBOT_REPLY_ROUTE_UNAVAILABLE:'Обратный канал Telegram ещё не подключён. Проверьте состояние «Кино» на главной и повторите поиск.',
+  FILMOBOT_REPLY_ROUTE_UNAVAILABLE:'Jarvis не отправил запрос в Filmobot, потому что ещё не мог получить его ответ через Telegram.',
   FILMOBOT_SEARCH_NO_REPLY:'Filmobot не прислал результат. Проверьте подключение Telegram и обновление Filmobot.',
   FILMOBOT_SEARCH_UNAVAILABLE:'Filmobot тоже не смог получить выдачу RuTor.',
   RUTOR_RESET:'Соединение с RuTor оборвалось.',
@@ -225,6 +225,7 @@ function App() {
     <div className="actions">${cinemaEnabled && button('Новый поиск',()=>open())}
     ${button('Журнал запуска',()=>doAction(async()=>setJournal(await api('runs/'+run.id+'/history'))),true)}</div>
     ${journal && h`<ul>${journal.map(j=>h`<li key=${j.request}>${j.operation==='searchReleases'?'Поиск раздач':j.operation} · ${outcomeText(j.outcome)}
+      ${j.outcome==='FILMOBOT_REPLY_ROUTE_UNAVAILABLE' && !cinema?.canSend && cinema?.message && h`<p>Сейчас: ${cinema.message}</p>`}
       ${j.detail && h`<details><summary>Ответ трекера</summary>${j.detail.split('\n').map(line=>h`<p key=${line}>${line}</p>`)}</details>`}</li>`)}</ul>`}</section>`;
   else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':run.executor==='filmobot'
     ? run.telegramAccepted?'Ждём результат от Filmobot…':'Отправляем запрос Filmobot…'

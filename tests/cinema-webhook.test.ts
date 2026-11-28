@@ -16,6 +16,32 @@ test('пустой override даёт стабильный секрет для э
 
 const env={JARVIS_PUBLIC_URL:'https://jarvis.example/',JARVIS_BOT_TOKEN:'1000:example',JARVIS_FILMOBOT_ID:'2000',JARVIS_CINEMA_WEBHOOK_SECRET:'0123456789abcdef'};
 
+test('называет этап и безопасную причину сбоя Telegram',async()=>{
+  const nested=Object.assign(new Error('private-proxy-password'),{code:'ECONNREFUSED'});
+  const failure=new TypeError('fetch https://api.telegram.org/bot'+env.JARVIS_BOT_TOKEN,{cause:new AggregateError([nested])});
+  for (const method of ['getWebhookInfo','setWebhook']) {
+    const call=registerCinemaWebhook(env,async input=>{
+      if (String(input).endsWith(method)) throw failure;
+      return Response.json({ok:true,result:{url:''}});
+    });
+    await assert.rejects(call,(e:Error)=>{
+      assert.match(e.message,method==='getWebhookInfo'?/Проверка/:/Регистрация/);
+      assert.match(e.message,/ECONNREFUSED/);
+      assert.ok(!e.message.includes(env.JARVIS_BOT_TOKEN) && !e.message.includes('password'));
+      return true;
+    });
+  }
+  await assert.rejects(registerCinemaWebhook(env,async()=>new Response('<html>proxy</html>')),/формате JSON/);
+  await assert.rejects(registerCinemaWebhook(env,async()=>new Response(null,{status:407})),/HTTP 407/);
+  await assert.rejects(registerCinemaWebhook(env,async input=>String(input).endsWith('getWebhookInfo')
+    ? Response.json({ok:true,result:{url:''}})
+    : Response.json({description:'Bad Request: bad webhook: Failed to resolve host: private detail'},{status:400})),
+  (err:Error)=>err.message.includes('публичного домена Jarvis') && !err.message.includes('private detail'));
+  await assert.rejects(registerCinemaWebhook(env,async input=>Response.json({
+    ok:true,result:String(input).endsWith('getWebhookInfo')?{url:''}:false,
+  })),/не подтвердил регистрацию/);
+});
+
 test('поиск доступен до подключения Filmobot и учитывает явное отключение',()=>{
   for(const mode of [undefined,'search','true']){
     const state=initialCinemaStatus(mode,true);

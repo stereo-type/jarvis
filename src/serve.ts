@@ -29,13 +29,14 @@ try {
     while (!shutdown.signal.aborted) {
       try {
         await registerCinemaWebhook(process.env);
-        await runner.cinema.setReplyRouteReady(true);
+        try { await runner.cinema.setReplyRouteReady(true); }
+        catch { throw new WebhookSetupError('Telegram принял адрес для ответов Filmobot, но Jarvis не смог сохранить состояние подключения в PostgreSQL.'); }
         cinema={enabled:true,canSend:true};
         return;
       }
       catch (error) {
-        const message=error instanceof WebhookSetupError ? error.message : 'Jarvis не получил подтверждение webhook от Telegram.';
-        cinema={enabled:true,canSend:false,message};
+        const message=error instanceof WebhookSetupError ? error.message : 'Не удалось завершить настройку связи с Filmobot.';
+        cinema={enabled:true,canSend:false,message:message+' Jarvis повторит попытку через минуту.'};
         console.error('Кино:',message);
       }
       await sleep(60000,undefined,{signal:shutdown.signal}).catch(()=>{});

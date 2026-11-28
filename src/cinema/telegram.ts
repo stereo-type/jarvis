@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { fetchTelegram } from './telegram-fetch.ts';
 
 type DeliveryCode = 'transient' | 'rejected' | 'uncertain';
 
@@ -126,7 +127,7 @@ async function sendPinned(
 
 export async function sendTorrentDocument(
   token: string, peerId: string, command: string, digest: string, bytes: Buffer,
-  fetchImpl: typeof fetch = fetch, peerUsername?: string,
+  fetchImpl: typeof fetch = fetchTelegram, peerUsername?: string,
 ): Promise<void> {
   if (!commandId.test(command) || !sha256.test(digest) || !bytes.length ||
       createHash('sha256').update(bytes).digest('hex') !== digest) throw new TelegramDeliveryError('rejected');
@@ -142,7 +143,7 @@ export async function sendTorrentDocument(
 }
 
 export async function sendCinemaCommand(
-  token: string, peerId: string, request: CinemaCommand, fetchImpl: typeof fetch = fetch, peerUsername?: string,
+  token: string, peerId: string, request: CinemaCommand, fetchImpl: typeof fetch = fetchTelegram, peerUsername?: string,
 ): Promise<void> {
   const parsed = cinemaCommand.safeParse(request);
   if (!parsed.success) throw new TelegramDeliveryError('rejected');
