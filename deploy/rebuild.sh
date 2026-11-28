@@ -17,6 +17,9 @@ URL=https://jarvis.ai.kilop.ru
 STATUS_API=https://ai.kilop.ru/api/deploy/status
 SELF=$(readlink -f "$0")
 REPO_SELF=$APP/deploy/rebuild.sh
+# egress-оверлей с mihomo-прокси: рабочая копия ВНЕ клона (как этот скрипт)
+EGRESS=/docker/jarvis.ai.kilop.ru/compose.egress.yaml
+REPO_EGRESS=$APP/deploy/compose.egress.yaml
 
 cd "$APP"
 
@@ -50,7 +53,13 @@ fi
 SHA=$(git log -1 --format=%h)
 
 # 3. Пересборка + recreate (env применяется только при recreate).
-docker compose -f compose.yaml -f compose.proxy.yaml up -d --build --force-recreate --wait
+#    egress-оверлей подхватываем из репо, если он появился/изменился.
+if [ -f "$REPO_EGRESS" ] && ! cmp -s "$REPO_EGRESS" "$EGRESS"; then
+  cp "$REPO_EGRESS" "$EGRESS"
+fi
+FILES=(-f compose.yaml -f compose.proxy.yaml)
+[ -f "$EGRESS" ] && FILES+=(-f "$EGRESS")
+docker compose "${FILES[@]}" up -d --build --force-recreate --wait
 
 # 4. Проверки: контейнеры healthy + healthcheck снаружи.
 docker compose -p jarvis ps --format '{{.Name}} {{.Status}}'

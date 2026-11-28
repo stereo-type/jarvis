@@ -1,0 +1,37 @@
+# Egress-прокси jarvis через mihomo воркера.
+#
+# mihomo живёт ВНУТРИ контейнера devin-devin-1 и слушает mixed-port 7890.
+# Выделенная bridge-сеть `mihomo_proxy` (10.233.0.0/24) соединяет этот
+# стек с devin-devin-1 (подключён туда с алиасом `mihomo`).
+#
+# Этот файл — 3-й compose-файл, его подключает deploy/rebuild.sh:
+#   docker compose -f compose.yaml -f compose.proxy.yaml \
+#                  -f /docker/jarvis.ai.kilop.ru/compose.egress.yaml up ...
+# Рабочая копия лежит ВНЕ git-клона (/docker/jarvis.ai.kilop.ru/) — не
+# конфликтует с git pull; rebuild.sh синкает её отсюда при изменении.
+#
+# Прокси читает только telegram-fetch (undici EnvHttpProxyAgent) —
+# остальной трафик идёт напрямую. Переопределения через .env:
+#   JARVIS_EGRESS_PROXY   (default http://mihomo:7890, пусто = без прокси)
+#   JARVIS_EGRESS_NETWORK (default mihomo_proxy)
+#   JARVIS_EGRESS_NO_PROXY(default localhost,127.0.0.1,db)
+services:
+  app:
+    environment:
+      HTTP_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
+      HTTPS_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
+      NO_PROXY: ${JARVIS_EGRESS_NO_PROXY:-localhost,127.0.0.1,db}
+    networks:
+      egress: {}
+  worker:
+    environment:
+      HTTP_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
+      HTTPS_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
+      NO_PROXY: ${JARVIS_EGRESS_NO_PROXY:-localhost,127.0.0.1,db}
+    networks:
+      default: {}
+      egress: {}
+networks:
+  egress:
+    external: true
+    name: ${JARVIS_EGRESS_NETWORK:-mihomo_proxy}
