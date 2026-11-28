@@ -278,7 +278,8 @@ function App() {
       ${j.detail && h`<details><summary>Ответ трекера</summary>${j.detail.split('\n').map(line=>h`<p key=${line}>${line}</p>`)}</details>`}</li>`)}</ul>`}</section>`;
   else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':run.executor==='filmobot'
     ? run.queued?'Запрос в очереди Filmobot':run.telegramAccepted?'Ждём результат от Filmobot…':'Отправляем запрос Filmobot…'
-    :'Ищем раздачи…'}</h1><progress />
+    :'Ищем раздачи…'}</h1>
+    <div className="run-progress" role="progressbar" aria-label="Выполнение операции" />
     ${run.executor==='filmobot' && h`<p>${run.queued?'Jarvis ждёт подключения до '+new Date(run.deadline).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+'. Повторно вводить название не нужно.':run.telegramAccepted?'Telegram принял команду.':'Подтверждение от Telegram ещё не получено.'}</p>`}
     ${slow && h`<p>Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>

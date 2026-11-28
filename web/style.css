@@ -7,8 +7,35 @@ header,.brand,.actions,.row{display:flex;align-items:center}header,.row{justify-
 h1,h2,p{margin:0}h1{font-size:clamp(28px,6vw,42px);letter-spacing:-.055em;line-height:1.12;text-wrap:balance}h2{font-size:21px;letter-spacing:-.04em}p,small,label{color:var(--muted)}button,input,a{font:inherit}button,a.primary{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #46ae99;outline-offset:3px}
 .feature,.panel{border-radius:22px;overflow:hidden;background:var(--card);border:1px solid var(--line)}.feature{background:#082e32;color:#f4f6ed;position:relative;isolation:isolate;min-height:224px}.feature-copy{padding:28px;max-width:58%}.feature h1{font-size:48px}.feature p{color:#c1d7ce;margin:10px 0 20px}.robot{position:absolute;z-index:-1;height:100%;width:48%;right:0;top:0;object-fit:cover;object-position:55% 50%;mask-image:linear-gradient(to right,transparent,#000 18%)}
 .primary,.secondary{display:inline-flex;align-items:center;justify-content:center;font-weight:650;border-radius:12px;min-height:44px;padding:10px 16px;text-decoration:none}.primary{border:0;background:var(--accent);color:#102d27}.secondary{background:transparent;color:var(--ink);border:1px solid var(--line)}
-.recent{margin-top:28px}.recent>p{padding:15px 0}.row{width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);padding:16px 0;gap:12px}.row strong{display:block;overflow-wrap:anywhere}.row small{display:block;font-size:13px}.tag{font-size:12px;text-align:right;color:var(--muted)}.panel{padding:24px}.panel>p{margin:12px 0}.panel>.secondary,.actions{margin-top:20px}.actions{gap:8px;flex-wrap:wrap}form{display:grid;gap:12px;margin-top:24px}label{font-size:14px}input{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;width:100%}.check{display:inline-grid;place-items:center;background:var(--accent);color:#173b30;width:44px;height:44px;border-radius:50%;margin-bottom:16px;font-size:24px}code{overflow-wrap:anywhere;font-size:14px}.error{margin-top:14px;color:var(--ink);border-left:3px solid #eb8667;padding:8px 12px}progress{margin-top:22px;width:100%;accent-color:#61ad98}ul{padding-left:20px}@media(max-width:430px){.feature-copy{padding:22px 16px;max-width:60%}.feature h1{font-size:40px}.panel{padding:20px}.feature p{font-size:14px}}
+.recent{margin-top:28px}.recent>p{padding:15px 0}.row{width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);padding:16px 0;gap:12px}.row strong{display:block;overflow-wrap:anywhere}.row small{display:block;font-size:13px}.tag{font-size:12px;text-align:right;color:var(--muted)}.panel{padding:24px}.panel>p{margin:12px 0}.panel>.secondary,.actions{margin-top:20px}.actions{gap:8px;flex-wrap:wrap}form{display:grid;gap:12px;margin-top:24px}label{font-size:14px}input{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;width:100%}.check{display:inline-grid;place-items:center;background:var(--accent);color:#173b30;width:44px;height:44px;border-radius:50%;margin-bottom:16px;font-size:24px}code{overflow-wrap:anywhere;font-size:14px}.error{margin-top:14px;color:var(--ink);border-left:3px solid #eb8667;padding:8px 12px}ul{padding-left:20px}@media(max-width:430px){.feature-copy{padding:22px 16px;max-width:60%}.feature h1{font-size:40px}.panel{padding:20px}.feature p{font-size:14px}}
 .connection { margin: 1rem 0; }
 .connection .panel { margin-top: .75rem; }
 .probe-log { padding-left: 1.5rem; overflow-wrap: anywhere; user-select: text; }
 .probe-log li { margin: .45rem 0; }
+
+.run-progress {
+  height: 8px;
+  margin-top: 22px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--line);
+}
+.run-progress::before {
+  content: "";
+  display: block;
+  width: 25%;
+  height: 100%;
+  border-radius: inherit;
+  background: #61ad98;
+  animation: run-progress-slide 1.6s ease-in-out infinite alternate;
+}
+@keyframes run-progress-slide {
+  from { transform: translateX(0); }
+  to { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-progress::before {
+    animation: none;
+    margin-inline: auto;
+  }
+}

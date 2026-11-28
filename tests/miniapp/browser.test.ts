@@ -37,7 +37,27 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   assert.ok(reads>=2);
   await page.getByRole('button',{name:'Найти фильм'}).click();
   await page.getByRole('searchbox').fill('Солярис');
+  // Keep the pending screen open even when the fixture returns releases immediately.
+  let resumePolling!: () => void;
+  const pending = new Promise<void>(resolve => { resumePolling = resolve; });
+  await page.route('**/api/runs/*', async route => {
+    await pending;
+    await route.continue();
+  });
   await page.getByRole('button',{name:'Найти раздачи'}).click();
+  try {
+    const bar = page.getByRole('progressbar', {name:'Выполнение операции'});
+    const position = await bar.evaluate(el => getComputedStyle(el, '::before').transform);
+    await page.waitForFunction(first => {
+      const el = document.querySelector('[role="progressbar"]');
+      return el && getComputedStyle(el, '::before').transform !== first;
+    }, position, {timeout:3000});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await bar.evaluate(el => getComputedStyle(el, '::before').animationName), 'none');
+  } finally {
+    resumePolling();
+    await page.unroute('**/api/runs/*');
+  }
   await page.getByRole('heading',{name:'Выбери раздачу'}).waitFor();
   await page.reload();
   await page.getByRole('button',{name:/Солярис/}).click();
