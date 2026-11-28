@@ -1,0 +1,299 @@
+{
+  "schemaVersion": "jarvis.workflow/v2",
+  "id": "fixture.branch",
+  "title": "Развилка поиска",
+  "entry": "query",
+  "triggers": [
+    {
+      "id": "manual",
+      "type": "manual"
+    }
+  ],
+  "nodes": [
+    {
+      "nodeId": "query",
+      "type": "ui.form",
+      "version": 1,
+      "position": [
+        0,
+        0
+      ],
+      "config": {
+        "title": "Введите название",
+        "fields": [
+          {
+            "key": "title",
+            "label": "Название",
+            "trim": true,
+            "minLength": 1,
+            "maxLength": 200
+          }
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "route",
+      "type": "flow.switch",
+      "version": 1,
+      "position": [
+        210,
+        0
+      ],
+      "config": {
+        "cases": [
+          {
+            "port": "archive",
+            "equals": "Архив"
+          }
+        ]
+      },
+      "inputs": {
+        "value": {
+          "source": "output",
+          "nodeId": "query",
+          "port": "submit",
+          "path": [
+            "title"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "remote",
+      "type": "flow.map",
+      "version": 1,
+      "position": [
+        420,
+        120
+      ],
+      "config": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {
+        "title": {
+          "source": "output",
+          "nodeId": "query",
+          "port": "submit",
+          "path": [
+            "title"
+          ]
+        },
+        "source": {
+          "source": "literal",
+          "value": "remote"
+        }
+      }
+    },
+    {
+      "nodeId": "local",
+      "type": "flow.map",
+      "version": 1,
+      "position": [
+        420,
+        -120
+      ],
+      "config": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {
+        "title": {
+          "source": "output",
+          "nodeId": "query",
+          "port": "submit",
+          "path": [
+            "title"
+          ]
+        },
+        "source": {
+          "source": "literal",
+          "value": "local"
+        }
+      }
+    },
+    {
+      "nodeId": "merge",
+      "type": "flow.merge",
+      "version": 1,
+      "position": [
+        630,
+        0
+      ],
+      "config": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "result",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        840,
+        0
+      ],
+      "config": {
+        "title": "Ветка выбрана"
+      },
+      "inputs": {
+        "message": {
+          "source": "output",
+          "nodeId": "merge",
+          "port": "merged",
+          "path": [
+            "title"
+          ]
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "nodeId": "query",
+        "port": "submit"
+      },
+      "to": {
+        "nodeId": "route",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "route",
+        "port": "archive"
+      },
+      "to": {
+        "nodeId": "remote",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "route",
+        "port": "default"
+      },
+      "to": {
+        "nodeId": "local",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "local",
+        "port": "mapped"
+      },
+      "to": {
+        "nodeId": "merge",
+        "port": "in"
+      },
+      "inputs": {
+        "title": {
+          "source": "output",
+          "nodeId": "local",
+          "port": "mapped",
+          "path": [
+            "title"
+          ]
+        },
+        "source": {
+          "source": "output",
+          "nodeId": "local",
+          "port": "mapped",
+          "path": [
+            "source"
+          ]
+        }
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote",
+        "port": "mapped"
+      },
+      "to": {
+        "nodeId": "merge",
+        "port": "in"
+      },
+      "inputs": {
+        "title": {
+          "source": "output",
+          "nodeId": "remote",
+          "port": "mapped",
+          "path": [
+            "title"
+          ]
+        },
+        "source": {
+          "source": "output",
+          "nodeId": "remote",
+          "port": "mapped",
+          "path": [
+            "source"
+          ]
+        }
+      }
+    },
+    {
+      "from": {
+        "nodeId": "merge",
+        "port": "merged"
+      },
+      "to": {
+        "nodeId": "result",
+        "port": "in"
+      }
+    }
+  ]
+}

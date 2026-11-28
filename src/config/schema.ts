@@ -23,6 +23,7 @@ export type Shape = {
   type: 'object' | 'array' | 'string' | 'integer' | 'boolean';
   format?: 'date-time' | 'uuid';
   check: z.ZodTypeAny;
+  schema?: z.output<typeof schemas>;
   properties?: Map<string, Shape>;
   required?: Set<string>;
   items?: Shape;
@@ -77,13 +78,13 @@ export function readShape(raw: unknown, components: Components, at: string, pare
       for (const name of schema.required) {
         if (!props.has(name)) throw new Error(`${at}: неизвестное обязательное поле ${name}`);
       }
-      return objectShape(props, new Set(schema.required), schema.additionalProperties === false);
+      return { ...objectShape(props, new Set(schema.required), schema.additionalProperties === false), schema };
     }
     case 'array': {
       const items = readShape(schema.items, components, `${at}[]`, resolved.visited);
       let check = z.array(items.check);
       if (schema.maxItems !== undefined) check = check.max(schema.maxItems);
-      return { type: 'array', items, check };
+      return { type: 'array', items, check, schema };
     }
     case 'string': {
       let value = z.string();
@@ -105,7 +106,7 @@ export function readShape(raw: unknown, components: Components, at: string, pare
           ctx.addIssue({ code: 'custom', message: `Ожидалась константа ${schema.const}` });
       });
       if (schema.const !== undefined) parse(check, schema.const, at);
-      return { type: 'string', check, ...(schema.format && { format: schema.format }) };
+      return { type: 'string', check, schema, ...(schema.format && { format: schema.format }) };
     }
     case 'integer': {
       let value = z.number().int().safe();
@@ -113,8 +114,8 @@ export function readShape(raw: unknown, components: Components, at: string, pare
       if (schema.maximum !== undefined) value = value.max(schema.maximum);
       if (schema.minimum !== undefined && schema.maximum !== undefined && schema.minimum > schema.maximum) throw new Error(`${at}: minimum > maximum`);
       if (schema.default !== undefined) parse(value, schema.default, at);
-      return { type: 'integer', check: value };
+      return { type: 'integer', check: value, schema };
     }
-    case 'boolean': return { type: 'boolean', check: z.boolean() };
+    case 'boolean': return { type: 'boolean', check: z.boolean(), schema };
   }
 }

@@ -13,7 +13,7 @@
 | Цель из корня Jarvis | Что проверяет в текущем проекте |
 |---|---|
 | `make test` | Проверка типов TypeScript и unit-тесты в dev-образе. Оба запуска контейнера идут с отключённой сетью. |
-| `make validate` | Проверка файлового графа и контракта Filmobot. Пример для текущей версии — `make validate CONNECTION=examples/services/filmobot.connection.json WORKFLOW=examples/workflows/cinema-search.json`. Репозиторий монтируется для чтения. |
+| `make validate` | Проверка файлового графа. Без параметров проверяет `examples/workflows/cinema-search.json` и контракт Filmobot v1. Для v2 используйте `make validate WORKFLOW=examples/workflows/branching-v2.json`. Репозиторий монтируется для чтения. |
 | `make test-runner` | PostgreSQL 15 и тестовый HTTP-сервис Filmobot. Проверяет фиксацию ревизии, конкуренцию, ожидание, восстановление и внешнюю передачу средствами runner. [Стенд](../../tests/runner/compose.yaml) |
 | `make test-cinema-telegram` | Реальный обработчик Filmobot из соседнего проекта, PostgreSQL, управляемые ответы трекера и имитация Telegram Bot API. Покрывает локальную передачу документа, удалённый поиск/выбор, квитанцию, повтор, рестарт и ping/pong. [Сквозной тест](../../tests/cinema/bridge.test.ts) |
 | `make test-miniapp` | App, worker, PostgreSQL, Filmobot и браузерный контейнер. Проверяет пользовательский путь, роли, личную историю и работу Mini App. [Сценарии](../../tests/miniapp/browser.test.ts) |
