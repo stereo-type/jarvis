@@ -36,7 +36,7 @@ try {
       }
       catch (error) {
         const message=error instanceof WebhookSetupError ? error.message : 'Не удалось завершить настройку связи с Filmobot.';
-        cinema={enabled:true,canSend:false,message:message+' Jarvis повторит попытку через минуту.'};
+        cinema={enabled:true,canSend:false,checkedAt:new Date().toISOString(),message:message+' Jarvis повторит попытку через минуту.'};
         console.error('Кино:',message);
       }
       await sleep(60000,undefined,{signal:shutdown.signal}).catch(()=>{});

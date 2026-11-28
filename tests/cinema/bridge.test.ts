@@ -200,10 +200,13 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
 
   await runner.cinema.setReplyRouteReady(false);
   const blocked=await start('Webhook offline');
+  assert.equal((await api(blocked.path)).queued,true);
+  await pool.query('UPDATE jarvis_filmobot_commands SET deadline=now() WHERE run=$1',[blocked.id]);
+  await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1',[blocked.id]);
+  await runner.tick();
   assert.equal((await api(blocked.path)).step,'failure');
-  assert.equal((await api(blocked.path+'/history'))[0].outcome,'FILMOBOT_REPLY_ROUTE_UNAVAILABLE');
+  assert.equal((await api(blocked.path+'/history')).at(-1).outcome,'FILMOBOT_REPLY_ROUTE_UNAVAILABLE');
   assert.equal(exchanges.length,0);
-  await runner.cinema.setReplyRouteReady(true);
 
   const query = 'Remote Fixture';
   const drafts=await Promise.all([api('/api/runs',{}),api('/api/runs',{})]);
@@ -217,6 +220,11 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   const pendingView=()=>api(path);
   for(const draft of drafts) assert.equal((await api('/api/runs/'+draft.id)).id,id);
   assert.equal((await api('/api/runs')).filter((row:{query:string})=>row.query===query).length,1);
+  await runner.tick();
+  assert.equal((await api(path)).queued,true);
+  assert.equal(exchanges.length,0);
+  await runner.cinema.setReplyRouteReady(true);
+  await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1',[id]);
   await runner.tick();
   assert.deepEqual([firstSendView?.executor,firstSendView?.telegramAccepted],['filmobot',false]);
   assert.equal((await api(path)).telegramAccepted,true);

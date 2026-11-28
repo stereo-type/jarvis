@@ -225,12 +225,12 @@ function App() {
     <div className="actions">${cinemaEnabled && button('Новый поиск',()=>open())}
     ${button('Журнал запуска',()=>doAction(async()=>setJournal(await api('runs/'+run.id+'/history'))),true)}</div>
     ${journal && h`<ul>${journal.map(j=>h`<li key=${j.request}>${j.operation==='searchReleases'?'Поиск раздач':j.operation} · ${outcomeText(j.outcome)}
-      ${j.outcome==='FILMOBOT_REPLY_ROUTE_UNAVAILABLE' && !cinema?.canSend && cinema?.message && h`<p>Сейчас: ${cinema.message}</p>`}
+      ${j.outcome==='FILMOBOT_REPLY_ROUTE_UNAVAILABLE' && !cinema?.canSend && cinema?.message && h`<p>${cinema.checkedAt?'Фоновая проверка в '+new Date(cinema.checkedAt).toLocaleTimeString('ru-RU')+'. ':''}${cinema.message}</p>`}
       ${j.detail && h`<details><summary>Ответ трекера</summary>${j.detail.split('\n').map(line=>h`<p key=${line}>${line}</p>`)}</details>`}</li>`)}</ul>`}</section>`;
   else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':run.executor==='filmobot'
-    ? run.telegramAccepted?'Ждём результат от Filmobot…':'Отправляем запрос Filmobot…'
+    ? run.queued?'Запрос в очереди Filmobot':run.telegramAccepted?'Ждём результат от Filmobot…':'Отправляем запрос Filmobot…'
     :'Ищем раздачи…'}</h1><progress />
-    ${run.executor==='filmobot' && h`<p>${run.telegramAccepted?'Telegram принял команду.':'Подтверждение от Telegram ещё не получено.'}</p>`}
+    ${run.executor==='filmobot' && h`<p>${run.queued?'Jarvis ждёт подключения до '+new Date(run.deadline).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+'. Повторно вводить название не нужно.':run.telegramAccepted?'Telegram принял команду.':'Подтверждение от Telegram ещё не получено.'}</p>`}
     ${slow && h`<p>Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
     ${run && button('На главную',home,true)}</header>${content}

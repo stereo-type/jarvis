@@ -4,7 +4,7 @@ import { parseCinemaReply, sendCinemaCommand, TelegramDeliveryError, type Cinema
 
 export type CinemaRun = {id:string; actor:string; step:string; command:string; attempts:number};
 export type CinemaResult = CallResult | {pending:true; detail?:string};
-type CommandRow = { command:string; peer:string; request:CinemaCommand; reply:CinemaReply|null; expired:boolean; refused:boolean; local_detail:string };
+type CommandRow = { command:string; peer:string; request:CinemaCommand; reply:CinemaReply|null; expired:boolean; refused:boolean; tries:number; local_detail:string };
 
 export class FilmobotCommands {
   private pool:Pool;
@@ -36,7 +36,7 @@ export class FilmobotCommands {
   }
 
   async find(command:string) {
-    const {rows}=await this.pool.query<CommandRow>(`SELECT command,peer,request,reply,refused,local_detail,deadline<=now() AS expired
+    const {rows}=await this.pool.query<CommandRow>(`SELECT command,peer,request,reply,refused,tries,local_detail,deadline<=now() AS expired
       FROM jarvis_filmobot_commands WHERE command=$1`,[command]);
     return rows[0];
   }
@@ -52,7 +52,7 @@ export class FilmobotCommands {
     const peer=this.env.JARVIS_FILMOBOT_ID;
     const token=this.env.JARVIS_BOT_TOKEN;
     const fail=(code:string):CallResult=>({ok:false,code,retryable:false,ambiguous:false,delay:0,detail:row.local_detail});
-    if (!row.reply && !row.refused && !row.expired && this.available && row.peer===peer && token) {
+    if (!row.reply && !row.refused && !row.expired && this.available && row.peer===peer && token && await this.replyRouteReady()) {
       // Claim before I/O. Retries address the same bot with the same command and selection.
       const claim=await this.pool.query<{tries:number}>(`UPDATE jarvis_filmobot_commands
         SET tries=tries+1,next_send=now()+interval '60 seconds' WHERE command=$1 AND reply IS NULL AND NOT refused
@@ -79,6 +79,7 @@ export class FilmobotCommands {
     const reply=row.reply;
     if (!reply) {
       if (row.refused) return fail('FILMOBOT_COMMAND_REJECTED');
+      if (row.expired && row.tries===0) return fail('FILMOBOT_REPLY_ROUTE_UNAVAILABLE');
       if (row.expired || row.peer!==peer || !this.available)
         return fail(row.request.op==='select'?'HANDOFF_UNCERTAIN':'FILMOBOT_SEARCH_NO_REPLY');
       return {pending:true,detail:row.local_detail};

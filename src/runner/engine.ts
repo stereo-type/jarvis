@@ -11,7 +11,7 @@ type Run = {
   id: string; actor: string; workflow: string; revision: number; step: string;
   status: 'ready' | 'waiting' | 'done'; command: string; lease: string | null; attempts: number; uncertain: boolean;
   outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null;
-  remote?:boolean; accepted?:boolean;
+  remote?:boolean; accepted?:boolean; queued?:boolean; deadline?:Date;
 };
 function compile(snapshot: Snapshot) {
   const catalog = compileCatalog(snapshot.config, snapshot.api, 'опубликованный контракт');
@@ -36,7 +36,8 @@ function items(node: Extract<WorkflowNode, {type:'ui.choice'}>, run: Run) {
   return resolveValue(node.items, run.outputs) as Record<string, unknown>[];
 }
 
-const joinedRun = `SELECT r.*, d.snapshot, c.command IS NOT NULL AS remote, c.accepted_at IS NOT NULL AS accepted
+const joinedRun = `SELECT r.*, d.snapshot, c.command IS NOT NULL AS remote, c.accepted_at IS NOT NULL AS accepted,
+  c.tries=0 AS queued,c.deadline
   FROM jarvis_runs r JOIN jarvis_definitions d USING(workflow,revision)
   LEFT JOIN jarvis_filmobot_commands c ON c.command=r.command`;
 
@@ -94,7 +95,7 @@ export class Runner {
         })) };
       }
       case 'ui.result': return { ...base, title: node.title, receipt: resolveValue(node.receipt, run.outputs) };
-      default: return run.remote ? {...base,executor:'filmobot',telegramAccepted:run.accepted} : base;
+      default: return run.remote ? {...base,executor:'filmobot',telegramAccepted:run.accepted,queued:run.queued,deadline:run.deadline} : base;
     }
   }
 

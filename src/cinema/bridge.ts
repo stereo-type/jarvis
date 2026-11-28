@@ -35,7 +35,6 @@ export class CinemaBridge {
     catch (error) {
       if (this.remote.available) {
         const detail=error instanceof TrackerError ? error.detail || error.message : 'Локальный поиск не получил ответ RuTor.';
-        if (!await this.remote.replyRouteReady()) return {...failure('FILMOBOT_REPLY_ROUTE_UNAVAILABLE'),detail};
         return this.remote.start(run,{op:'search',id:run.command,query:args.query,limit},detail);
       }
       if (error instanceof TrackerError) {

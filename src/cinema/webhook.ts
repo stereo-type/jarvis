@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fetchTelegram } from './telegram-fetch.ts';
 
 export const receiptPath = '/telegram/cinema/receipt';
-export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string};
+export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string; checkedAt?:string};
 
 export class WebhookSetupError extends Error {}
 
