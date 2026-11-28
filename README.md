@@ -6,7 +6,7 @@ Jarvis — личный помощник в Telegram. Mini App показыва�
 
 ## Первый сценарий
 
-Jarvis ищет фильм на Ubuntu и отправляет выбранный файл `.torrent` в Filmobot через Telegram. При ошибке поиска в полном режиме тот же запрос выполняет Filmobot на Windows. Mini App показывает его выдачу, а Filmobot получает выбранный файл и подтверждает запись в watch-папку uTorrent. [Настройка экрана «Кино»](docs/cinema-telegram.md)
+Jarvis ищет фильм на Ubuntu и отправляет выбранный файл `.torrent` в Filmobot через Telegram. При ошибке поиска в полном режиме тот же запрос выполняет Filmobot на Windows. Mini App показывает его выдачу, а Filmobot получает выбранный файл и подтверждает запись в watch-папку uTorrent. [Настройка экрана «Кино»](docs/guides/cinema-telegram.md)
 
 | Что посмотреть | Файл |
 |---|---|
@@ -94,7 +94,7 @@ make create-admin
 1. Откройте **Редактор workflow → Загрузить JSON (Jarvis / n8n)** и выберите исходный `n8n/coder/configs/v9/queue_v9.json` проекта assistant. Редактор перенесёт имена, параметры, координаты и ветви 22 узлов в отдельный workflow. Сохраните черновик.
 2. Выберите узел из списка. У Code-узла можно изменить `jsCode`, у IF, Switch, Google Sheets и HTTP — параметры JSON. Нажмите **Опубликовать**. Первая версия получает номер 1.
 3. Нажмите **Тестовый запуск**. На тестовых строках исходная очередь проходит через `Call Coder` в `Mark IN_REVIEW`. Для проверки изменения ветви задайте в `Filter Ready Tasks` код `return [{json:{skip:true}}];`, опубликуйте следующую версию и повторите запуск. В журнале появится `No Tasks Ready`.
-4. **Рабочий запуск** использует Google Sheets и сервисы assistant. Для него нужны серверный экспорт credentials и доступ worker к coder. Перед включением проверьте OAuth и доступ к таблице командой ниже. Параметры Docker и подключений описаны в [руководстве](docs/n8n-connections.md).
+4. **Рабочий запуск** использует Google Sheets и сервисы assistant. Для него нужны серверный экспорт credentials и доступ worker к coder. Перед включением проверьте OAuth и доступ к таблице командой ниже. Параметры Docker и подключений описаны в [руководстве](docs/guides/n8n-connections.md).
 
 ```sh
 make check-n8n-access QUEUE_EXPORT=/path/to/queue_v9.json N8N_CREDENTIALS=/path/to/credentials.json ASSISTANT_ENV=/path/to/assistant/.env

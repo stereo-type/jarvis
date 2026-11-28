@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
 import { CinemaBridge, type CinemaAdapters } from '../../src/cinema/bridge.ts';
-import { downloadTorrent,searchReleases,TrackerError } from '../../src/cinema/rutor.ts';
+import { downloadTorrent,searchReleases } from '../../src/cinema/rutor.ts';
 import { sendCinemaCommand,sendFilmobotPing,sendTorrentDocument } from '../../src/cinema/telegram.ts';
 import { pollCinemaUpdates } from '../../src/cinema/updates.ts';
 import { receiptPath } from '../../src/cinema/webhook.ts';
@@ -195,7 +195,7 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   const pool = new Pool({connectionString: process.env.DATABASE_URL});
   t.after(() => pool.end());
   await migrate(pool);
-  const localQueries: string[] = [];
+  const localRequests: {query: string; mirror: string}[] = [];
   let localDownloads = 0;
   let documents = 0;
   type Command = Parameters<typeof sendCinemaCommand>[2];
@@ -204,11 +204,11 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   const exchanges: Exchange[] = [];
   let firstSendView: {executor?:string; telegramAccepted?:boolean}|undefined;
   const adapters: CinemaAdapters = {
-    search: async query => {
-      localQueries.push(query);
-      if (query === 'No results') return [];
-      throw new TrackerError('RUTOR_NETWORK', 'Fixture network error', true);
-    },
+    search: (query, limit) => searchReleases(query, limit, async url => {
+      localRequests.push({query, mirror: new URL(String(url)).hostname});
+      if (query === 'No results') return new Response('<p>Результатов поиска 0</p><table id="index"></table>');
+      return new Response(null, {status: 503});
+    }),
     download: async () => { localDownloads++; throw new Error('Remote releases must be downloaded on Filmobot'); },
     send: async () => { documents++; throw new Error('Remote releases must be selected by command'); },
     sendCommand: (bot, peer, command) => sendCinemaCommand(bot, peer, command, async (url, init) => {
@@ -248,10 +248,16 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
     return JSON.parse(exchange.text.slice(prefix.length));
   }
 
+  await runner.cinema.setReplyRouteReady(true);
   const empty = await start('No results');
   await runner.tick();
-  assert.equal((await api(empty.path)).step, 'empty');
+  const emptyView = await api(empty.path);
+  assert.equal(emptyView.step, 'empty');
+  assert.match(emptyView.title, /^Ничего не найдено/);
+  assert.deepEqual(localRequests, [{query: 'No results', mirror: 'rutor.is'}]);
   assert.equal(exchanges.length, 0);
+  const emptyCommands = await pool.query('SELECT command FROM jarvis_filmobot_commands WHERE run=$1', [empty.id]);
+  assert.equal(emptyCommands.rowCount, 0);
 
   await runner.cinema.setReplyRouteReady(false);
   const blocked=await start('Webhook offline');
@@ -302,7 +308,13 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   assert.deepEqual(exchanges[1]!.command, search.command);
   assert.deepEqual(readReply(exchanges[1]!), searchReply);
   assert.deepEqual(exchanges[1]!.searches, search.searches);
-  assert.deepEqual(localQueries, ['No results','Webhook offline', query]);
+  assert.deepEqual(localRequests, [
+    {query: 'No results', mirror: 'rutor.is'},
+    {query: 'Webhook offline', mirror: 'rutor.is'},
+    {query: 'Webhook offline', mirror: 'rutor.info'},
+    {query, mirror: 'rutor.is'},
+    {query, mirror: 'rutor.info'},
+  ]);
   // The old deployment timed out and rotated the run command before Telegram delivered the result.
   await pool.query('UPDATE jarvis_filmobot_commands SET deadline=now() WHERE command=$1',[search.command.id]);
   await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1',[id]);
