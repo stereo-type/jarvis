@@ -1,25 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { compileCatalog, readCatalogFiles } from '../config/catalog.ts';
+import { readCatalogFiles } from '../config/catalog.ts';
 import { readJson } from '../config/schema.ts';
-import { compileWorkflow, type WorkflowNode } from '../config/workflow.ts';
+import type { WorkflowNode } from '../config/workflow.ts';
+import { compileLegacySnapshot, type LegacySnapshot } from '../config/legacy-snapshot.ts';
 import { callService } from './service-call.ts';
 import { CinemaBridge } from '../cinema/bridge.ts';
 
-type Snapshot = { graph: unknown; config: unknown; api: unknown };
+type Snapshot = LegacySnapshot;
 type Run = {
   id: string; actor: string; workflow: string; revision: number; step: string;
   status: 'ready' | 'waiting' | 'done'; command: string; lease: string | null; attempts: number; uncertain: boolean;
-  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null;
+  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null; request_id:string|null;
   remote?:boolean; accepted?:boolean; queued?:boolean; deadline?:Date;
 };
 function compile(snapshot: Snapshot) {
-  const catalog = compileCatalog(snapshot.config, snapshot.api, 'опубликованный контракт');
-  return { catalog, graph: compileWorkflow(snapshot.graph, catalog, 'опубликованный граф') };
+  return compileLegacySnapshot(snapshot, 'опубликованный граф');
 }
 type Definition = ReturnType<typeof compile>;
 
 export class RunNotFound extends Error {}
+export class WorkflowNotPublished extends Error {}
 export class InvalidAction extends Error {}
 
 function resolveValue(value: unknown, outputs: Record<string, unknown>): unknown {
@@ -55,9 +56,15 @@ export class Runner {
   async publish(connection: string, workflow: string) {
     const snapshot = { ...await readCatalogFiles(connection), graph: await readJson(workflow) };
     const { graph } = compile(snapshot);
-    const saved = await this.pool.query(`INSERT INTO jarvis_definitions(workflow,revision,snapshot) VALUES($1,$2,$3)
+    const saved = await this.pool.query(`WITH saved AS (
+      INSERT INTO jarvis_definitions(workflow,revision,snapshot) VALUES($1,$2,$3)
       ON CONFLICT(workflow,revision) DO UPDATE SET snapshot=excluded.snapshot
-      WHERE jarvis_definitions.snapshot=excluded.snapshot RETURNING revision`, [graph.id, graph.revision, snapshot]);
+      WHERE jarvis_definitions.snapshot=excluded.snapshot RETURNING workflow,revision
+    ), registered AS (
+      INSERT INTO jarvis_workflows(workflow,published_revision)
+      SELECT workflow, CASE WHEN workflow='cinema.search-and-download' THEN revision END FROM saved
+      ON CONFLICT DO NOTHING
+    ) SELECT revision FROM saved`, [graph.id, graph.revision, snapshot]);
     if (!saved.rowCount) throw new Error('Ревизия уже опубликована с другим содержимым');
     return { workflow: graph.id, revision: graph.revision };
   }
@@ -70,6 +77,53 @@ export class Runner {
       WHERE workflow=$4 AND snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v1' ORDER BY revision DESC LIMIT 1`, [id, actor, randomUUID(), workflow]);
     if (!result.rowCount) throw new Error('Workflow не опубликован');
     return id;
+  }
+
+  async startPublished(workflow: string, actor: string, requestId: string | null = null) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const publication = await client.query<{published_revision: number | null}>(`SELECT published_revision
+        FROM jarvis_workflows WHERE workflow=$1 FOR SHARE`, [workflow]);
+      const existing = async () => (await client.query<{id: string}>(`SELECT id FROM jarvis_runs
+        WHERE workflow=$1 AND actor=$2 AND request_id=$3`, [workflow, actor, requestId])).rows[0]?.id;
+      let id = requestId === null ? undefined : await existing();
+      if (!id) {
+        const revision = publication.rows[0]?.published_revision;
+        if (revision == null) throw new WorkflowNotPublished('Workflow не опубликован.');
+        const inserted = await client.query<{id: string}>(`INSERT INTO jarvis_runs(id,actor,workflow,revision,step,status,command,request_id)
+          SELECT $1,$2,workflow,revision,snapshot->'graph'->>'entry','waiting',$3,$4
+          FROM jarvis_definitions WHERE workflow=$5 AND revision=$6
+          AND snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v1'
+          ON CONFLICT(actor,workflow,request_id) DO NOTHING RETURNING id`,
+          [randomUUID(), actor, randomUUID(), requestId, workflow, revision]);
+        id = inserted.rows[0]?.id ?? await existing();
+        if (!id) throw new WorkflowNotPublished('Workflow недоступен для рабочего запуска.');
+      }
+      await client.query('COMMIT');
+      return id;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listRuns(actor: string, workflow: string | null, limit: number, after: string | null) {
+    const {rows} = await this.pool.query<{id: string}>(`SELECT id,workflow,revision,step,status,created_at AS "createdAt"
+      FROM jarvis_runs WHERE actor=$1 AND ($2::text IS NULL OR workflow=$2) AND resumed_run IS NULL
+      AND ($4::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM jarvis_runs
+        WHERE actor=$1 AND id=$4 AND ($2::text IS NULL OR workflow=$2)))
+      ORDER BY created_at DESC,id DESC LIMIT $3`, [actor, workflow, limit + 1, after]);
+    const runs = rows.slice(0, limit);
+    return {runs, next: rows.length > limit ? runs.at(-1)!.id : null};
+  }
+
+  async isLegacyCinemaRun(id: string, actor: string) {
+    const run = await this.owned(id, actor);
+    return run.workflow === 'cinema.search-and-download' &&
+      (run.snapshot.graph as {schemaVersion: string}).schemaVersion === 'jarvis.workflow/v1';
   }
 
   private async owned(id: string, actor: string, db:Pool|PoolClient=this.pool) {
@@ -146,9 +200,9 @@ export class Runner {
         const form=definition.graph.nodes.get(run.step);
         if (form?.type!=='ui.form') throw new InvalidAction('Ожидается форма');
         const fields=this.formValues(form,data);
-        const existing=Object.keys(fields).length===1 && fields.query
+        const existing=run.request_id===null && Object.keys(fields).length===1 && fields.query
           ? (await client.query<{id:string}>(`SELECT id FROM jarvis_runs
-              WHERE actor=$1 AND workflow=$2 AND revision=$3 AND status='ready' AND step IN ('search','found')
+              WHERE actor=$1 AND workflow=$2 AND revision=$3 AND request_id IS NULL AND status='ready' AND step IN ('search','found')
               AND lower(trim(outputs->'query'->>'query'))=lower(trim($4::text))
               ORDER BY created_at DESC,id DESC LIMIT 1`,[actor,run.workflow,run.revision,fields.query])).rows[0]
           : undefined;
@@ -226,6 +280,7 @@ export class Runner {
   }
 
   private async executeCall(run: Run, def: Definition, node: Extract<WorkflowNode, { type: 'service.call' }>) {
+    if (!def.catalog) throw new Error('Контракт операции отсутствует в опубликованной ревизии.');
     const op = def.catalog.operations.get(node.operationId)!;
     const errorPort = (code: string) => node.on['error.' + code] ?? node.on.error!;
     const local = def.catalog.config.id === 'filmobot' && this.env.JARVIS_CINEMA_TRANSPORT === 'telegram';

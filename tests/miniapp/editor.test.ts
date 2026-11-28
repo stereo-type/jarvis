@@ -9,7 +9,7 @@ import { launchData } from './init-data.ts';
 test('редактор на мобильном экране сохраняет черновик, проверяет связи и публикует immutable revision', {timeout:90000}, async t => {
   const app='http://app:8080';
   const workflow='cinema.search-and-download';
-  const endpoint='/api/workflows/'+workflow;
+  const endpoint='/api/admin/workflows/'+workflow;
   const login=async (actor:number)=>{
     const res=await fetch(app+'/api/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({initData:launchData(actor)})});
     assert.equal(res.status,200);return (await res.json()).token as string;

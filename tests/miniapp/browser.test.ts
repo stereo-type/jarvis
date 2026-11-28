@@ -205,7 +205,7 @@ test('сайт и Telegram используют общий Telegram ID, личн
   assert.equal(await member.getByRole('button',{name:privilegedButtons}).count(),0);
   assert.equal(await statusInBrowser(member,'/api/runs/'+memberRun+'/history'),200);
   assert.equal(await statusInBrowser(owner,'/api/runs/'+memberRun+'/history'),404);
-  for(const path of ['/api/users','/api/workflows']) assert.equal(await statusInBrowser(member,path),403);
+  for(const path of ['/api/users','/api/admin/workflows']) assert.equal(await statusInBrowser(member,path),403);
   assert.equal(await statusInBrowser(member,'/api/users/43/password',{password:nextPassword}),403);
   for(const target of ['42','999']) {
     const status=await statusInBrowser(owner,'/api/users/'+target+'/password',{password:nextPassword});

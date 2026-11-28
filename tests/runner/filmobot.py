@@ -27,7 +27,7 @@ def mock_download(request):
 
 
 init_db()
-app = create_api(ReleaseService(folder), os.environ["FILMOBOT_SERVICE_TOKEN"], frozenset({42}))
+app = create_api(ReleaseService(folder), os.environ["FILMOBOT_SERVICE_TOKEN"], frozenset({42, 43, 44}))
 state = {"requests": [], "files": 0, "hold": False, "lost": 0}
 
 

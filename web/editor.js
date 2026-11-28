@@ -101,7 +101,7 @@ export function WorkflowEditor({api, leave, telegram}) {
   const node=graph?.nodes.find(n=>n.id===selected);
   const n8n=isN8n(graph);
   const running=run && ['queued','running'].includes(run.status);
-  const endpoint=id=>'workflows/'+encodeURIComponent(id);
+  const endpoint=id=>'admin/workflows/'+encodeURIComponent(id);
   function install(doc, prefer) {
     setRecord(doc); setGraph(doc.graph); setDirty(false); setJson(null); setJsonError(''); setCustomPort('');setLinking('');
     setRun(null);setPollError('');pendingRun.current=null;
@@ -112,7 +112,7 @@ export function WorkflowEditor({api, leave, telegram}) {
     const previousTitle=document.title;
     document.title='Jarvis · Редактор workflow';
     (async()=>{
-      const list=await api('workflows');
+      const list=await api('admin/workflows');
       if (!live) return;
       setWorkflows(list);
       if (list.length) {
@@ -207,7 +207,7 @@ export function WorkflowEditor({api, leave, telegram}) {
     if(file.size>500000)throw Error('Слишком большой JSON.');
     let loaded;try{loaded=JSON.parse(await file.text());}catch{throw Error('Файл содержит некорректный JSON.');}
     if(loaded && Object.hasOwn(loaded,'connections') && Array.isArray(loaded.nodes)) {
-      const doc=await api('workflows/import-n8n',loaded);
+      const doc=await api('admin/workflows/import-n8n',loaded);
       install(doc);setDirty(true);setMessage('Workflow n8n импортирован. Сохраните черновик или опубликуйте версию.');return;
     }
     if(!graph || loaded?.id!==graph.id || loaded.schemaVersion!==graph.schemaVersion || typeof loaded.entry!=='string' || typeof loaded.title!=='string' ||

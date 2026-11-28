@@ -27,6 +27,20 @@ export async function migrate(pool: Pool) {
         workflow text NOT NULL, revision integer NOT NULL, snapshot jsonb NOT NULL,
         PRIMARY KEY (workflow, revision)
       );
+      CREATE TABLE IF NOT EXISTS jarvis_workflows (
+        workflow text PRIMARY KEY, published_revision integer, description text NOT NULL DEFAULT '',
+        FOREIGN KEY (workflow, published_revision) REFERENCES jarvis_definitions(workflow, revision)
+      );
+      INSERT INTO jarvis_workflows(workflow,published_revision)
+      SELECT workflow,max(revision) FILTER (
+        WHERE workflow='cinema.search-and-download' AND snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v1'
+      )
+      FROM jarvis_definitions GROUP BY workflow ON CONFLICT DO NOTHING;
+      CREATE TABLE IF NOT EXISTS jarvis_workflow_publications (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, workflow text NOT NULL REFERENCES jarvis_workflows,
+        actor text NOT NULL, revision integer, changed_at timestamptz NOT NULL DEFAULT now(),
+        FOREIGN KEY (workflow,revision) REFERENCES jarvis_definitions(workflow,revision)
+      );
       CREATE TABLE IF NOT EXISTS jarvis_workflow_drafts (
         workflow text PRIMARY KEY, base_revision integer NOT NULL, version uuid NOT NULL, graph jsonb NOT NULL,
         FOREIGN KEY (workflow, base_revision) REFERENCES jarvis_definitions(workflow, revision)
@@ -53,6 +67,9 @@ export async function migrate(pool: Pool) {
       ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS uncertain boolean NOT NULL DEFAULT false;
       ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
       ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS resumed_run uuid REFERENCES jarvis_runs(id);
+      ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS request_id uuid;
+      CREATE UNIQUE INDEX IF NOT EXISTS jarvis_run_request ON jarvis_runs(actor,workflow,request_id);
+      CREATE INDEX IF NOT EXISTS jarvis_actor_run_page ON jarvis_runs(actor,created_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS jarvis_actor_runs ON jarvis_runs(actor, workflow, created_at DESC);
       CREATE INDEX IF NOT EXISTS jarvis_expiry ON jarvis_runs(expires) WHERE status='waiting';
       CREATE TABLE IF NOT EXISTS jarvis_attempts (
