@@ -1,5 +1,7 @@
 # Jarvis
 
+Для работы над проектом начните с [карты документации](docs/README.md) и [принятых договорённостей](docs/decisions.md).
+
 Jarvis — личный помощник в Telegram. Mini App показывает пользователю формы, варианты выбора и результаты. Интерфейс, backend, worker и PostgreSQL размещаются на публичном Ubuntu-сервере. Внешний адрес — [jarvis.ai.kilop.ru](https://jarvis.ai.kilop.ru/).
 
 ## Первый сценарий
@@ -8,11 +10,11 @@ Jarvis ищет фильм на Ubuntu и отправляет выбранны�
 
 | Что посмотреть | Файл |
 |---|---|
-| Архитектурное решение, подключение сервиса, контракт вызова | [Спецификация](docs/superpowers/specs/2026-11-22-service-contract.md) |
+| Архитектурное решение и контракт вызова в первой реализации | [Спецификация](docs/superpowers/specs/2026-11-22-service-contract.md) |
 | Как указать адрес сервиса, credential и доступные операции | [Подключение Filmobot](examples/services/filmobot.connection.json) |
 | Параметры поиска, выбор раздачи и ответ о передаче файла | [OpenAPI Filmobot](examples/services/filmobot.openapi.json) |
 | Полный граф от поля поиска до результата | [Workflow «Найти и скачать фильм»](examples/workflows/cinema-search.json) |
-| Очерёдность работ, зависимости и критерии приёмки | [План реализации](docs/superpowers/plans/2026-11-22-jarvis.md) |
+| Этапы и критерии приёмки первой реализации | [План от 22 ноября](docs/superpowers/plans/2026-11-22-jarvis.md) |
 
 ## Проверить сценарий локально
 
