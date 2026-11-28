@@ -43,10 +43,21 @@ export async function migrate(pool: Pool) {
         finished timestamptz, outcome text
       );
       ALTER TABLE jarvis_attempts ADD COLUMN IF NOT EXISTS command uuid;
+      ALTER TABLE jarvis_attempts ADD COLUMN IF NOT EXISTS detail text;
       CREATE TABLE IF NOT EXISTS jarvis_cinema_searches (
         id uuid PRIMARY KEY, actor text NOT NULL, expires timestamptz NOT NULL, releases jsonb NOT NULL
       );
       CREATE INDEX IF NOT EXISTS jarvis_cinema_search_expiry ON jarvis_cinema_searches(expires);
+      ALTER TABLE jarvis_cinema_searches ADD COLUMN IF NOT EXISTS remote_id uuid;
+      ALTER TABLE jarvis_cinema_searches ADD COLUMN IF NOT EXISTS peer text;
+      CREATE TABLE IF NOT EXISTS jarvis_filmobot_commands (
+        command uuid PRIMARY KEY, run uuid NOT NULL REFERENCES jarvis_runs ON DELETE CASCADE,
+        step text NOT NULL, peer text NOT NULL, request jsonb NOT NULL, reply jsonb,
+        tries integer NOT NULL DEFAULT 0, next_send timestamptz NOT NULL DEFAULT now(),
+        deadline timestamptz NOT NULL DEFAULT now()+interval '5 minutes',
+        local_detail text NOT NULL DEFAULT '', refused boolean NOT NULL DEFAULT false
+      );
+      CREATE INDEX IF NOT EXISTS jarvis_filmobot_run_step ON jarvis_filmobot_commands(run,step);
       CREATE TABLE IF NOT EXISTS jarvis_cinema_deliveries (
         command uuid PRIMARY KEY, run uuid NOT NULL REFERENCES jarvis_runs ON DELETE CASCADE,
         step text NOT NULL, peer text NOT NULL, digest text NOT NULL, document bytea,

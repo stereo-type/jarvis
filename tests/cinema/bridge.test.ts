@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash,createHmac } from 'node:crypto';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
 import { CinemaBridge, type CinemaAdapters } from '../../src/cinema/bridge.ts';
-import { downloadTorrent,searchReleases } from '../../src/cinema/rutor.ts';
-import { sendTorrentDocument } from '../../src/cinema/telegram.ts';
+import { downloadTorrent,searchReleases,TrackerError } from '../../src/cinema/rutor.ts';
+import { sendCinemaCommand,sendTorrentDocument } from '../../src/cinema/telegram.ts';
 import { receiptPath } from '../../src/cinema/webhook.ts';
 import { Runner } from '../../src/runner/engine.ts';
 import { migrate } from '../../src/runner/storage.ts';
@@ -21,12 +21,47 @@ const hash = createHash('sha1').update(info).digest('hex');
 const digest = createHash('sha256').update(file).digest('hex');
 const token='1000:fixture';
 const secret='isolated_test_secret';
+const env={JARVIS_CINEMA_ENABLED:'true',JARVIS_CINEMA_TRANSPORT:'telegram',JARVIS_BOT_TOKEN:token,JARVIS_FILMOBOT_ID:'2000'};
 
 async function filmobot(path:string,payload?:object) {
   const res=await fetch('http://filmobot:8080/'+path,{method:'POST',body:JSON.stringify(payload??{})});
   const result=await res.json();
   assert.equal(res.status,200,JSON.stringify(result));
   return result;
+}
+
+async function miniApp(t: TestContext, pool: Pool, runner: Runner, canSend = () => true) {
+  const server = miniAppServer(runner, telegramAuth(token, '42,43'), async () => {},
+    () => ({enabled: true, canSend: canSend()}), new WorkflowEditor(pool), new Set(), new QueueJobs(pool, false), secret);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+
+  async function login(actor: number) {
+    const init = new URLSearchParams({auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({id: actor})});
+    const key = createHmac('sha256', 'WebAppData').update(token).digest();
+    init.set('hash', createHmac('sha256', key).update([...init].map(([k,v]) => k + '=' + v).join('\n')).digest('hex'));
+    const session = await fetch(base + '/api/session', {method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({initData: init.toString()})});
+    assert.equal(session.status, 200);
+    const bearer = (await session.json()).token;
+    return async (path: string, data?: object) => {
+      const res = await fetch(base + path, {method: data ? 'POST' : 'GET',
+        headers: {authorization: 'Bearer ' + bearer, 'content-type': 'application/json'},
+        ...(data && {body: JSON.stringify(data)})});
+      assert.ok(res.ok, 'Mini App returned ' + res.status);
+      return res.json();
+    };
+  }
+
+  async function webhook(text: string, peer = 2000, key = secret) {
+    const res = await fetch(base + receiptPath, {method: 'POST',
+      headers: {'content-type': 'application/json', 'x-telegram-bot-api-secret-token': key},
+      body: JSON.stringify({message: {chat: {type: 'private', id: peer}, from: {id: peer, is_bot: true}, text}})});
+    return res.status;
+  }
+  return {login, webhook};
 }
 
 test('Mini App → RuTor → Telegram document → Filmobot watch folder → authenticated receipt after restart and redelivery',async t=>{
@@ -47,26 +82,12 @@ test('Mini App → RuTor → Telegram document → Filmobot watch folder → aut
       return Response.json({ok:true,result:{message_id:71,chat:{type:'private',id:Number(form.get('chat_id'))},caption,document:{file_id:'doc'}}});
     })
   };
-  const env={JARVIS_CINEMA_ENABLED:'true',JARVIS_CINEMA_TRANSPORT:'telegram',JARVIS_BOT_TOKEN:token,JARVIS_FILMOBOT_ID:'2000'};
   const fresh=()=>new Runner(pool,env,new CinemaBridge(pool,env,adapters));
   let runner=fresh();
   await runner.publish('examples/services/filmobot.connection.json','examples/workflows/cinema-search.json');
-  const auth=telegramAuth(token,'42');
   let canSend=false;
-  const server=miniAppServer(runner,auth,async()=>{},()=>({enabled:true,canSend}),new WorkflowEditor(pool),new Set(),new QueueJobs(pool,false),secret);
-  server.listen(0,'127.0.0.1');await once(server,'listening');
-  t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
-  const base='http://127.0.0.1:'+(server.address() as AddressInfo).port;
-  const init=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:'{"id":42}'});
-  init.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(token).digest()).update([...init].map(([k,v])=>k+'='+v).join('\n')).digest('hex'));
-  const session=await fetch(base+'/api/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({initData:init.toString()})});
-  assert.equal(session.status,200);
-  const bearer=(await session.json()).token;
-  async function api(path:string,data?:object){
-    const res=await fetch(base+path,{method:data?'POST':'GET',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},...(data&&{body:JSON.stringify(data)})});
-    assert.ok(res.ok,'Mini App returned '+res.status);
-    return res.json();
-  }
+  const {login,webhook}=await miniApp(t,pool,runner,()=>canSend);
+  const api=await login(42);
   const run=await api('/api/runs',{});
   const path='/api/runs/'+run.id;
   await api(path+'/actions',{step:'query',event:'submit',data:{query:'Fixture'}});
@@ -88,10 +109,6 @@ test('Mini App → RuTor → Telegram document → Filmobot watch folder → aut
   const original=replies[0]!.text;
   const [,command]=original.split(' ');
   assert.equal(original,'filmobot.torrent/1 '+command+' '+digest+' stored');
-  async function webhook(text:string,peer:number,key=secret) {
-    const res=await fetch(base+receiptPath,{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':key},body:JSON.stringify({message:{chat:{type:'private',id:peer},from:{id:peer,is_bot:true},text}})});
-    return res.status;
-  }
   assert.equal(await webhook(original,2000,'wrong'),403);
   assert.equal(await webhook(original,2001),200);
   assert.equal(await webhook(original.replace(digest,'0'.repeat(64)),2000),200);
@@ -117,4 +134,136 @@ test('Mini App → RuTor → Telegram document → Filmobot watch folder → aut
   assert.equal(await runner.tick(),false);
   assert.equal(replies.length,2);
   assert.equal((await pool.query('SELECT document FROM jarvis_cinema_deliveries')).rows[0].document,null);
+});
+
+test('Mini App resumes a Filmobot search and submits its remote selection once after redelivery', async t => {
+  const pool = new Pool({connectionString: process.env.DATABASE_URL});
+  t.after(() => pool.end());
+  await migrate(pool);
+  const localQueries: string[] = [];
+  let localDownloads = 0;
+  let documents = 0;
+  type Command = Parameters<typeof sendCinemaCommand>[2];
+  type Exchange = {command: Command; text: string; searches: {query: string; limit: number}[];
+    downloads: number; files: Record<string,string>};
+  const exchanges: Exchange[] = [];
+  const adapters: CinemaAdapters = {
+    search: async query => {
+      localQueries.push(query);
+      if (query === 'No results') return [];
+      throw new TrackerError('RUTOR_NETWORK', 'Fixture network error', true);
+    },
+    download: async () => { localDownloads++; throw new Error('Remote releases must be downloaded on Filmobot'); },
+    send: async () => { documents++; throw new Error('Remote releases must be selected by command'); },
+    sendCommand: (bot, peer, command) => sendCinemaCommand(bot, peer, command, async (url, init) => {
+      const request = new Request(url, init);
+      assert.equal(new URL(request.url).pathname, '/bot' + token + '/sendMessage');
+      const body = request.headers.get('content-type')?.includes('application/json')
+        ? await request.json() : Object.fromEntries(await request.formData());
+      assert.equal(String(body.chat_id), '2000');
+      const result = await filmobot('command', {text: body.text});
+      exchanges.push({command, ...result});
+      return Response.json({ok: true, result: {message_id: exchanges.length, chat: {type: 'private', id: 2000}, text: body.text}});
+    }),
+  };
+
+  const fresh = () => new Runner(pool, env, new CinemaBridge(pool, env, adapters));
+  let runner = fresh();
+  await runner.publish('examples/services/filmobot.connection.json', 'examples/workflows/cinema-search.json');
+  const {login, webhook} = await miniApp(t, pool, runner);
+  const api = await login(42);
+  async function start(query: string) {
+    const {id} = await api('/api/runs', {});
+    const path = '/api/runs/' + id;
+    await api(path + '/actions', {step: 'query', event: 'submit', data: {query}});
+    await runner.tick();
+    return {id, path};
+  }
+  async function redeliver(runId: string, commandId: string) {
+    await pool.query('UPDATE jarvis_filmobot_commands SET next_send=now() WHERE command=$1', [commandId]);
+    await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1', [runId]);
+    runner = fresh();
+    assert.equal(await runner.tick(), true);
+  }
+  function readReply(exchange: Exchange) {
+    const prefix = 'filmobot.cinema/1 ';
+    assert.ok(exchange.text?.startsWith(prefix), 'Filmobot reply: ' + exchange.text);
+    return JSON.parse(exchange.text.slice(prefix.length));
+  }
+
+  const empty = await start('No results');
+  await runner.tick();
+  assert.equal((await api(empty.path)).step, 'empty');
+  assert.equal(exchanges.length, 0);
+
+  const query = 'Remote Fixture';
+  const {path, id} = await start(query);
+  assert.equal(exchanges.length, 1);
+  const search = exchanges[0]!;
+  assert.deepEqual(search.command, {op: 'search', id: search.command.id, query, limit: 5});
+  assert.deepEqual(search.searches, [{query, limit: 5}]);
+  assert.deepEqual(search.files, {});
+  const searchReply = readReply(search);
+  assert.equal(searchReply.ok, true);
+  assert.equal(searchReply.op, 'search');
+  assert.equal(searchReply.id, search.command.id);
+  assert.equal((await api(path)).step, 'search');
+  assert.equal(await webhook(search.text, 2000, 'invalid'), 403);
+  assert.equal(await webhook(search.text, 2001), 200);
+
+  await filmobot('restart');
+  await redeliver(id, search.command.id);
+  assert.equal(exchanges.length, 2);
+  assert.deepEqual(exchanges[1]!.command, search.command);
+  assert.deepEqual(readReply(exchanges[1]!), searchReply);
+  assert.deepEqual(exchanges[1]!.searches, search.searches);
+  assert.deepEqual(localQueries, ['No results', query]);
+  assert.equal(await webhook(search.text), 200);
+  assert.equal(await webhook(search.text), 200);
+  await runner.tick();
+  await runner.tick();
+  const choice = await api(path);
+  assert.equal(choice.step, 'choose');
+  assert.equal(choice.executor, 'filmobot');
+  assert.deepEqual(choice.choices, [{value: 'rutor:17', label: query, details: {size: '1 B', seeds: 3}}]);
+  const select = {step: 'choose', event: 'select', data: {value: 'rutor:17'}};
+  const other = await login(43);
+  await assert.rejects(other(path), /404/);
+  await assert.rejects(other(path + '/actions', select), /404/);
+  assert.equal((await api(path)).step, 'choose');
+
+  runner = fresh();
+  await Promise.all([api(path + '/actions', select), api(path + '/actions', select)]);
+  await runner.tick();
+  assert.equal(exchanges.length, 3);
+  const submit = exchanges[2]!;
+  assert.deepEqual(submit.command, {op: 'select', id: submit.command.id, searchId: searchReply.searchId, releaseId: 'rutor:17'});
+  assert.notEqual(submit.command.id, search.command.id);
+  assert.deepEqual(submit.files, {'rutor-17.torrent': digest});
+  assert.equal(submit.downloads, 1);
+  const submitReply = readReply(submit);
+  assert.equal(submitReply.ok, true);
+  assert.equal(submitReply.op, 'select');
+  assert.equal(submitReply.id, submit.command.id);
+  assert.equal(typeof submitReply.submissionId, 'string');
+  assert.equal((await api(path)).step, 'enqueue');
+
+  await filmobot('consume');
+  await filmobot('restart');
+  await redeliver(id, submit.command.id);
+  assert.equal(exchanges.length, 4);
+  assert.deepEqual(exchanges[3]!.command, submit.command);
+  assert.deepEqual(readReply(exchanges[3]!), submitReply);
+  assert.deepEqual(exchanges[3]!.files, {});
+  assert.equal(exchanges[3]!.downloads, 1);
+  assert.equal(await webhook(submit.text), 200);
+  await runner.tick();
+  const submitted = await api(path);
+  assert.equal(submitted.step, 'submitted');
+  assert.equal(submitted.receipt, submitReply.submissionId);
+  assert.equal(await webhook(submit.text), 200);
+  assert.equal(await runner.tick(), false);
+  assert.equal(localDownloads, 0);
+  assert.equal(documents, 0);
+  assert.equal(exchanges.length, 4);
 });

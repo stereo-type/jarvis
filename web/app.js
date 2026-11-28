@@ -7,6 +7,14 @@ const launch = 'https://t.me/assitant_ai_bot/JarvisApp';
 const labels = {query:'Ожидает запроса',search:'Идёт поиск',found:'Идёт поиск',choose:'Выбор раздачи',enqueue:'Передаётся',submitted:'Передано',empty:'Ничего не найдено',cancelled:'Отменено',expired:'Выбор истёк',uncertain:'Требует сверки',failure:'Ошибка'};
 
 const trackerIssues = {
+  AWAITING_FILMOBOT:'Ожидаем ответ Filmobot.',
+  FILMOBOT_COMMAND_REJECTED:'Telegram отклонил команду для Filmobot. Проверьте ID ботов и режим общения между ботами.',
+  FILMOBOT_SEARCH_NO_REPLY:'Filmobot не прислал результат. Проверьте подключение Telegram и обновление Filmobot.',
+  FILMOBOT_SEARCH_UNAVAILABLE:'Filmobot тоже не смог получить выдачу RuTor.',
+  RUTOR_RESET:'Соединение с RuTor оборвалось.',
+  RUTOR_REFUSED:'Соединение с RuTor отклонено.',
+  RUTOR_ROUTE:'Из Jarvis нет маршрута до RuTor.',
+  RUTOR_DENIED:'Исходящее соединение с RuTor запрещено.',
   SEARCH_UNAVAILABLE:'Поиск не выполнен. В этом запуске причина не записана.',
   RUTOR_DNS:'DNS сервера не смог определить адрес RuTor.',
   RUTOR_TIMEOUT:'RuTor не ответил вовремя.',
@@ -197,7 +205,7 @@ function App() {
         <span className="tag">${labels[r.step] ?? 'В работе'}</span></button>`)}</section>`;
   else if(run.fields) content=h`<${WorkflowForm} key=${run.id+':'+run.step} run=${run} busy=${busy} enabled=${cinemaEnabled} submit=${data=>act('submit',data)}/>`;
   else if(run.choices) content=h`<section className="panel"><h1>${run.title}</h1>
-    <p>${expired?'Время выбора истекло. Обновляем статус…':cinema?.message ?? 'Выбранный файл .torrent будет передан в uTorrent.'}</p>
+    <p>${expired?'Время выбора истекло. Обновляем статус…':cinema?.message ?? (run.executor==='filmobot'?'Раздачи нашёл Filmobot. Выбери одну для передачи в uTorrent.':'Выбранный файл .torrent будет передан в uTorrent.')}</p>
     ${run.choices.map(c=>h`<button key=${c.value} className="row" disabled=${busy || expired || !cinema?.canSend} onClick=${()=>act('select',{value:c.value})}>
       <span><strong>${c.label}</strong><small>${Object.entries(c.details).map(([k,v])=>k==='size'?v:k==='seeds'?'Сиды '+v:k+' '+v).join(' · ')}</small></span><span aria-hidden="true">→</span></button>`)}
     ${button('Отменить выбор',()=>act('cancel'),true)}</section>`;
@@ -206,8 +214,9 @@ function App() {
     <h1>${run.title}</h1>${run.receipt && h`<p>Квитанция</p><code data-testid="receipt">${run.receipt}</code>`}
     <div className="actions">${cinemaEnabled && button('Новый поиск',()=>open())}
     ${button('Журнал запуска',()=>doAction(async()=>setJournal(await api('runs/'+run.id+'/history'))),true)}</div>
-    ${journal && h`<ul>${journal.map(j=>h`<li key=${j.request}>${j.operation==='searchReleases'?'Поиск раздач':j.operation} · ${outcomeText(j.outcome)}</li>`)}</ul>`}</section>`;
-  else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':'Ищем раздачи…'}</h1><progress />
+    ${journal && h`<ul>${journal.map(j=>h`<li key=${j.request}>${j.operation==='searchReleases'?'Поиск раздач':j.operation} · ${outcomeText(j.outcome)}
+      ${j.detail && h`<details><summary>Ответ трекера</summary>${j.detail.split('\n').map(line=>h`<p key=${line}>${line}</p>`)}</details>`}</li>`)}</ul>`}</section>`;
+  else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':run.executor==='filmobot'?'Ищем через Filmobot…':'Ищем раздачи…'}</h1><progress />
     ${slow && h`<p>Обработка занимает больше времени. Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
     ${run && button('На главную',home,true)}</header>${content}

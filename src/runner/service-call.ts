@@ -1,7 +1,7 @@
 import type { Operation } from '../config/catalog.ts';
 
 export type CallResult = { ok: true; data: unknown } | {
-  ok: false; code: string; retryable: boolean; ambiguous: boolean; delay: number;
+  ok: false; code: string; retryable: boolean; ambiguous: boolean; delay: number; detail?: string;
 };
 
 export async function callService(op: Operation, args: Record<string, unknown>, actor: string, command: string,

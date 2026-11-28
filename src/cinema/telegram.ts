@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 
 type DeliveryCode = 'transient' | 'rejected' | 'uncertain';
 
@@ -7,7 +8,7 @@ export class TelegramDeliveryError extends Error {
 
   constructor(code: DeliveryCode) {
     // Fetch errors and Bot API descriptions can include the token or private metadata.
-    super(`Telegram document delivery: ${code}`);
+    super(`Telegram delivery: ${code}`);
     this.name = 'TelegramDeliveryError';
     this.code = code;
   }
@@ -22,6 +23,40 @@ export interface TorrentReceipt {
 const commandId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const telegramTimeoutMs = 15_000;
+const telegramTextLimit = 4_096;
+const uuid = z.string().regex(commandId);
+const releaseId = z.string().regex(/^rutor:[1-9]\d{0,15}$/);
+const peerCount = z.number().int().safe().nonnegative();
+
+function plainText(limit: number) {
+  return z.string().min(1).max(limit).refine(value =>
+    Boolean(value.trim()) && !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(value));
+}
+
+const cinemaCommand = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('search'), id: uuid, query: plainText(200), limit: z.number().int().min(1).max(5) }).strict(),
+  z.object({ op: z.literal('select'), id: uuid, searchId: uuid, releaseId }).strict(),
+]);
+
+const publicRelease = z.object({
+  releaseId, title: plainText(512), size: plainText(64), seeds: peerCount, leeches: peerCount,
+}).strict();
+const releases = z.array(publicRelease).max(5).refine(items =>
+  new Set(items.map(item => item.releaseId)).size === items.length);
+const cinemaReply = z.union([
+  z.object({
+    op: z.literal('search'), id: uuid, ok: z.literal(true), searchId: uuid,
+    expiresAt: z.string().datetime().regex(/T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/), releases,
+  }).strict(),
+  z.object({ op: z.literal('select'), id: uuid, ok: z.literal(true), submissionId: uuid }).strict(),
+  z.object({
+    op: z.enum(['search', 'select']), id: uuid, ok: z.literal(false),
+    code: z.enum(['SEARCH_UNAVAILABLE', 'SELECTION_EXPIRED', 'HANDOFF_UNCERTAIN', 'REQUEST_IN_PROGRESS', 'HANDOFF_REJECTED']),
+  }).strict(),
+]);
+
+export type CinemaCommand = z.infer<typeof cinemaCommand>;
+export type CinemaReply = z.infer<typeof cinemaReply>;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,63 +88,98 @@ function returnedMessage({ response, payload }: TelegramAnswer, ambiguous: Deliv
   return payload.result;
 }
 
-export async function sendTorrentDocument(
-  token: string, peerId: string, command: string, digest: string, bytes: Buffer,
-  fetchImpl: typeof fetch = fetch, peerUsername?: string,
-): Promise<void> {
-  if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(token) || !validPeer(peerId) ||
-      !commandId.test(command) || !sha256.test(digest) || !bytes.length ||
-      createHash('sha256').update(bytes).digest('hex') !== digest) {
-    throw new TelegramDeliveryError('rejected');
-  }
-
-  const caption = `jarvis.torrent/1 ${command} ${digest}`;
-  const body = new FormData();
+async function sendPinned(
+  token: string, peerId: string, method: 'sendDocument' | 'sendMessage', body: FormData | URLSearchParams,
+  fetchImpl: typeof fetch, peerUsername?: string,
+): Promise<Record<string, unknown>> {
+  if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(token) || !validPeer(peerId)) throw new TelegramDeliveryError('rejected');
   body.set('chat_id', peerId);
-  body.set('caption', caption);
-  body.set('document', new Blob([new Uint8Array(bytes)], { type: 'application/x-bittorrent' }), `${command}.torrent`);
-
   const signal = AbortSignal.timeout(telegramTimeoutMs);
-  async function post(method: 'sendDocument' | 'sendMessage', form: FormData | URLSearchParams): Promise<TelegramAnswer> {
+  async function post(method: 'sendDocument' | 'sendMessage', form: FormData | URLSearchParams, ambiguous: DeliveryCode): Promise<TelegramAnswer> {
     try {
       const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST', body: form, redirect: 'error', signal,
       });
       return { response, payload: await response.json() };
     } catch {
-      throw new TelegramDeliveryError(method === 'sendMessage' ? 'transient' : 'uncertain');
+      throw new TelegramDeliveryError(ambiguous);
     }
   }
 
-  let reply = await post('sendDocument', body);
+  let reply = await post(method, body, 'uncertain');
   if (peerUsername && /^@[a-zA-Z0-9_]{1,32}$/.test(peerUsername) && reply.response.status === 400 &&
       record(reply.payload) && reply.payload.ok === false && reply.payload.error_code === 400 &&
       reply.payload.description === 'Bad Request: chat not found') {
     // A username can change owners. Only a neutral greeting may be sent to that address.
     const greeting = new URLSearchParams({ chat_id: peerUsername, text: 'Hello.' });
-    const opened = returnedMessage(await post('sendMessage', greeting), 'transient');
+    const opened = returnedMessage(await post('sendMessage', greeting, 'transient'), 'transient');
     if (!privatePeer(opened.chat, peerId)) throw new TelegramDeliveryError('rejected');
-    reply = await post('sendDocument', body);
+    reply = await post(method, body, 'uncertain');
   }
   const message = returnedMessage(reply, 'uncertain');
   if (!privatePeer(message.chat, peerId) ||
-      typeof message.message_id !== 'number' || !Number.isSafeInteger(message.message_id) || message.message_id <= 0 ||
-      message.caption !== caption || !record(message.document) || typeof message.document.file_id !== 'string' ||
+      typeof message.message_id !== 'number' || !Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
+    throw new TelegramDeliveryError('uncertain');
+  }
+  return message;
+}
+
+export async function sendTorrentDocument(
+  token: string, peerId: string, command: string, digest: string, bytes: Buffer,
+  fetchImpl: typeof fetch = fetch, peerUsername?: string,
+): Promise<void> {
+  if (!commandId.test(command) || !sha256.test(digest) || !bytes.length ||
+      createHash('sha256').update(bytes).digest('hex') !== digest) throw new TelegramDeliveryError('rejected');
+  const caption = `jarvis.torrent/1 ${command} ${digest}`;
+  const body = new FormData();
+  body.set('caption', caption);
+  body.set('document', new Blob([new Uint8Array(bytes)], { type: 'application/x-bittorrent' }), `${command}.torrent`);
+  const message = await sendPinned(token, peerId, 'sendDocument', body, fetchImpl, peerUsername);
+  if (message.caption !== caption || !record(message.document) || typeof message.document.file_id !== 'string' ||
       !message.document.file_id) {
     throw new TelegramDeliveryError('uncertain');
   }
 }
 
-export function parseTorrentReceipt(update: unknown, peerId: string): TorrentReceipt | null {
+export async function sendCinemaCommand(
+  token: string, peerId: string, request: CinemaCommand, fetchImpl: typeof fetch = fetch, peerUsername?: string,
+): Promise<void> {
+  const parsed = cinemaCommand.safeParse(request);
+  if (!parsed.success) throw new TelegramDeliveryError('rejected');
+  const text = 'jarvis.cinema/1 ' + JSON.stringify(parsed.data);
+  const body = new URLSearchParams({ text, link_preview_options: '{"is_disabled":true}' });
+  const message = await sendPinned(token, peerId, 'sendMessage', body, fetchImpl, peerUsername);
+  if (message.text !== text) throw new TelegramDeliveryError('uncertain');
+}
+
+function peerText(update: unknown, peerId: string): string | null {
   if (!validPeer(peerId) || !record(update) || !record(update.message)) return null;
   const message = update.message;
   if (!privatePeer(message.chat, peerId) || !record(message.from) || message.from.id !== Number(peerId) ||
       message.from.is_bot !== true || typeof message.text !== 'string' ||
-      'forward_origin' in message || 'forward_date' in message || 'is_automatic_forward' in message ||
+      Object.keys(message).some(key => key.startsWith('forward_')) || 'is_automatic_forward' in message ||
       'sender_chat' in message || 'via_bot' in message || 'sender_business_bot' in message ||
       'business_connection_id' in message) return null;
 
-  const fields = message.text.split(' ');
+  return message.text;
+}
+
+export function parseCinemaReply(update: unknown, peerId: string): CinemaReply | null {
+  const text = peerText(update, peerId);
+  const prefix = 'filmobot.cinema/1 ';
+  if (!text || text.length > telegramTextLimit || !text.startsWith(prefix)) return null;
+  try {
+    const parsed = cinemaReply.safeParse(JSON.parse(text.slice(prefix.length)));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseTorrentReceipt(update: unknown, peerId: string): TorrentReceipt | null {
+  const text = peerText(update, peerId);
+  if (!text) return null;
+  const fields = text.split(' ');
   const [protocol, command, digest, status] = fields;
   if (fields.length !== 4 || protocol !== 'filmobot.torrent/1' ||
       !command || !commandId.test(command) || !digest || !sha256.test(digest) ||

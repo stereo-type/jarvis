@@ -77,6 +77,18 @@ test("both tracker pages are parsed before reporting a search failure",async()=>
   }
 });
 
+test("failed mirror diagnostics include both causes without request or proxy credentials",async()=>{
+  const privateText='private-test-password';
+  const socket=Object.assign(new Error(privateText),{code:'ECONNRESET'});
+  const refused=Object.assign(new Error(privateText),{code:'ECONNREFUSED'});
+  await assert.rejects(searchReleases(privateText,1,async url=>{
+    const errors=String(url).startsWith('https://rutor.is/')?[socket]:[refused];
+    throw new TypeError(privateText,{cause:new AggregateError(errors,privateText)});
+  }),err=>err instanceof TrackerError && err.code==='RUTOR_REFUSED'
+    && /rutor\.is.*ECONNRESET/.test(err.detail) && /rutor\.info.*ECONNREFUSED/.test(err.detail)
+    && !err.detail.includes(privateText));
+});
+
 test("RuTor downloads the selected release and hashes its original binary info dictionary", async () => {
   const calls: string[] = [];
   const downloaded = await downloadTorrent("rutor:42", hash, async (input, init) => {

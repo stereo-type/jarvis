@@ -10,7 +10,7 @@ type Snapshot = { graph: unknown; config: unknown; api: unknown };
 type Run = {
   id: string; actor: string; workflow: string; revision: number; step: string;
   status: 'ready' | 'waiting' | 'done'; command: string; lease: string | null; attempts: number; uncertain: boolean;
-  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot;
+  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; remote?:boolean;
 };
 function compile(snapshot: Snapshot) {
   const catalog = compileCatalog(snapshot.config, snapshot.api, 'опубликованный контракт');
@@ -35,7 +35,8 @@ function items(node: Extract<WorkflowNode, {type:'ui.choice'}>, run: Run) {
   return resolveValue(node.items, run.outputs) as Record<string, unknown>[];
 }
 
-const joinedRun = 'SELECT r.*, d.snapshot FROM jarvis_runs r JOIN jarvis_definitions d USING(workflow,revision)';
+const joinedRun = `SELECT r.*, d.snapshot, EXISTS(SELECT 1 FROM jarvis_filmobot_commands c WHERE c.command=r.command) AS remote
+  FROM jarvis_runs r JOIN jarvis_definitions d USING(workflow,revision)`;
 
 export class Runner {
   private pool: Pool;
@@ -80,17 +81,23 @@ export class Runner {
     const base = { id, step: run.step, status: run.status, workflow: run.workflow, revision: run.revision };
     switch (node.type) {
       case 'ui.form': return { ...base, title: node.title, fields: node.fields };
-      case 'ui.choice': return { ...base, title: node.title, expiresAt: run.expires, choices: items(node, run).map(item => ({
-        value: item[node.valueField], label: item[node.labelField], details: Object.fromEntries(node.detailFields.map(k => [k, item[k]])),
-      })) };
+      case 'ui.choice': {
+        const source=node.items.$ref.split('.')[0]!;
+        const remote=await this.pool.query(`SELECT 1 FROM jarvis_filmobot_commands
+          WHERE run=$1 AND step=$2 AND command::text=$3 AND request->>'op'='search' LIMIT 1`,
+          [id,source,(run.outputs[source] as {searchId?:string}|undefined)?.searchId ?? null]);
+        return { ...base, ...(remote.rowCount ? {executor:'filmobot'} : {}), title: node.title, expiresAt: run.expires, choices: items(node, run).map(item => ({
+          value: item[node.valueField], label: item[node.labelField], details: Object.fromEntries(node.detailFields.map(k => [k, item[k]])),
+        })) };
+      }
       case 'ui.result': return { ...base, title: node.title, receipt: resolveValue(node.receipt, run.outputs) };
-      default: return base;
+      default: return run.remote ? {...base,executor:'filmobot'} : base;
     }
   }
 
   async history(id: string, actor: string) {
     await this.owned(id, actor);
-    const result = await this.pool.query(`SELECT request, command, step, operation, attempt, started, finished, outcome
+    const result = await this.pool.query(`SELECT request, command, step, operation, attempt, started, finished, outcome, detail
       FROM jarvis_attempts WHERE run=$1 ORDER BY started,request`, [id]);
     return result.rows;
   }
@@ -173,7 +180,8 @@ export class Runner {
     const errorPort = (code: string) => node.on['error.' + code] ?? node.on.error!;
     const local = def.catalog.config.id === 'filmobot' && this.env.JARVIS_CINEMA_TRANSPORT === 'telegram';
     const delivery = local && node.operationId === 'enqueueDownload';
-    if (!delivery && (run.attempts > 3 || (!op.idempotent && run.attempts > 1))) {
+    const search=local && node.operationId === 'searchReleases';
+    if (!delivery && !search && (run.attempts > 3 || (!op.idempotent && run.attempts > 1))) {
       await this.advance(run, def, errorPort(op.method === 'post' ? 'HANDOFF_UNCERTAIN' : 'ATTEMPTS_EXHAUSTED'));
       return;
     }
@@ -183,16 +191,16 @@ export class Runner {
       [request, run.id, run.step, node.operationId, run.attempts, run.command]);
     const config = def.catalog.config;
     const response = delivery ? await this.cinema.deliver(run,args)
-      : local && node.operationId === 'searchReleases' ? await this.cinema.search(run.actor,args)
+      : search ? await this.cinema.search(run,args)
       : await callService(op, args, run.actor, run.command, request, this.env[config.baseUrlEnv], this.env[config.credential.tokenEnv]);
     if ('pending' in response) {
-      await this.pool.query("UPDATE jarvis_attempts SET finished=now(),outcome='AWAITING_FILMOBOT' WHERE request=$1",[request]);
+      await this.pool.query("UPDATE jarvis_attempts SET finished=now(),outcome='AWAITING_FILMOBOT',detail=$2 WHERE request=$1",[request,response.detail ?? null]);
       await this.pool.query("UPDATE jarvis_runs SET lease=NULL,due=now()+interval '15 seconds' WHERE id=$1 AND lease=$2",[run.id,run.lease]);
       await this.cinema.wake(run.command);
       return;
     }
-    await this.pool.query('UPDATE jarvis_attempts SET finished=now(),outcome=$2 WHERE request=$1',
-      [request, response.ok ? 'success' : response.code]);
+    await this.pool.query('UPDATE jarvis_attempts SET finished=now(),outcome=$2,detail=$3 WHERE request=$1',
+      [request, response.ok ? 'success' : response.code, response.ok ? null : response.detail ?? null]);
     if (response.ok) {
       await this.advance(run, def, node.on.success!, response.data);
     } else if (response.retryable && op.idempotent && run.attempts < 3) {

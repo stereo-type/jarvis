@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { parseTorrentReceipt, sendTorrentDocument, TelegramDeliveryError } from '../src/cinema/telegram.ts';
+import {
+  type CinemaCommand, parseCinemaReply, parseTorrentReceipt, sendCinemaCommand, sendTorrentDocument, TelegramDeliveryError,
+} from '../src/cinema/telegram.ts';
 
 const token = '91:mock-token';
 const peer = '7000001234';
@@ -143,4 +145,94 @@ test('парсер требует точный протокол квитанци
     stored.replace(command, 'not-a-uuid'), stored.replace(digest, digest.slice(1)),
     stored.replace('stored', 'delivered'), stored.replace(' stored', '  stored'),
   ]) assert.equal(parseTorrentReceipt({ message: { ...receipt, text } }, peer), null);
+});
+
+const searchId = 'd32d4f74-1d42-41fa-ad19-5f970943dc91';
+const search: CinemaCommand = { op: 'search', id: command, query: 'Кино', limit: 5 };
+const select: CinemaCommand = { op: 'select', id: command, searchId, releaseId: 'rutor:107' };
+const release = { releaseId: 'rutor:107', title: 'Кино', size: '1.38 GB', seeds: 12, leeches: 0 };
+const searchResult = { op: 'search', id: command, ok: true, expiresAt: '2026-11-28T09:14:00Z', searchId, releases: [release] };
+
+function replyUpdate(payload: unknown, fields = {}) {
+  return { message: { chat, from, text: 'filmobot.cinema/1 ' + JSON.stringify(payload), ...fields } };
+}
+
+test('типизированные команды отправляются по числовому ID, username получает только приветствие', async () => {
+  for (const action of [search, select]) {
+    const destinations: string[] = [];
+    const request: typeof fetch = async (url, init) => {
+      assert.equal(url, `https://api.telegram.org/bot${token}/sendMessage`);
+      assert.equal(init?.redirect, 'error');
+      assert.ok(init?.body instanceof URLSearchParams);
+      destinations.push(init.body.get('chat_id')!);
+      const text = init.body.get('text');
+      if (destinations.length === 2) {
+        assert.equal(text, 'Hello.');
+      } else {
+        assert.equal(text, 'jarvis.cinema/1 ' + JSON.stringify(action));
+        if (destinations.length === 1) {
+          return Response.json({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }, { status: 400 });
+        }
+      }
+      return Response.json({ ok: true, result: { message_id: 55, chat, text } });
+    };
+    await sendCinemaCommand(token, peer, action, request, '@cinema_bot');
+    assert.deepEqual(destinations, [peer, '@cinema_bot', peer]);
+  }
+});
+
+test('неоднозначная отправка команды не повторяется и не переходит на username', async () => {
+  for (const [code, respond] of [
+    ['uncertain', () => { throw new Error(token); }],
+    ['uncertain', () => Response.json({ ok: true, result: { message_id: 55, chat, text: 'altered' } })],
+    ['transient', () => Response.json({ ok: false, error_code: 429 }, { status: 429 })],
+    ['rejected', () => Response.json({ ok: false, error_code: 403 }, { status: 403 })],
+  ] as const) {
+    let calls = 0;
+    await assert.rejects(sendCinemaCommand(token, peer, select, async () => { calls++; return respond(); }, '@cinema_bot'), deliveryCode(code));
+    assert.equal(calls, 1);
+  }
+});
+
+test('некорректные команды поиска и выбора отклоняются до отправки', async () => {
+  let calls = 0;
+  for (const invalid of [
+    { ...search, url: 'https://example.test' }, { ...search, query: '  ' }, { ...search, query: 'a\nb' },
+    { ...search, query: 'a'.repeat(201) }, { ...search, id: command.toUpperCase() }, { ...search, limit: 0 },
+    { ...search, limit: 1.5 }, { ...search, limit: 6 }, { ...select, searchId: 'no-uuid' },
+    { ...select, releaseId: 'rutor:12/../44' }, { ...select, releaseId: 'https://example.test/12' },
+  ]) {
+    await assert.rejects(sendCinemaCommand(token, peer, invalid as CinemaCommand, async () => { calls++; return new Response(); }), deliveryCode('rejected'));
+  }
+  assert.equal(calls, 0);
+});
+
+test('принимаются результаты поиска и отправки и типизированные ошибки только от доверенного бота', () => {
+  for (const value of [
+    searchResult, { ...searchResult, releases: [] }, { op: 'select', id: command, ok: true, submissionId: searchId },
+    ...['SEARCH_UNAVAILABLE', 'SELECTION_EXPIRED', 'HANDOFF_UNCERTAIN', 'REQUEST_IN_PROGRESS', 'HANDOFF_REJECTED']
+      .map(code => ({ op: 'select', id: command, ok: false, code })),
+  ]) assert.deepEqual(parseCinemaReply(replyUpdate(value), peer), value);
+
+  for (const fields of [
+    { chat: { ...chat, type: 'group' } }, { chat: { ...chat, id: 22 } }, { from: { ...from, id: 41 } },
+    { from: { ...from, is_bot: false } }, { forward_origin: {} }, { forward_from: from }, { via_bot: from },
+    { business_connection_id: 'test' }, { sender_chat: chat }, { text: 'filmobot.cinema/2 {}' },
+    { text: 'filmobot.cinema/1 {' }, { text: 'filmobot.cinema/1 ' + ' '.repeat(4096) + JSON.stringify(searchResult) },
+  ]) assert.equal(parseCinemaReply(replyUpdate(searchResult, fields), peer), null);
+  assert.equal(parseCinemaReply({ edited_message: replyUpdate(searchResult).message }, peer), null);
+});
+
+test('ответы требуют точной схемы, календарной даты UTC и допустимых полей релиза', () => {
+  for (const invalid of [
+    { ...searchResult, expiresAt: '2026-02-30T12:00:00Z' }, { ...searchResult, expiresAt: '2026-11-28T09:14:00' },
+    { ...searchResult, searchId: 'not-a-uuid' }, { ...searchResult, query: 'extra' },
+    { ...searchResult, releases: Array(6).fill(release) }, { ...searchResult, releases: [release, release] },
+    ...[{ infoHash: digest }, { title: '' }, { title: 'a\u202eb' }, { size: 'x'.repeat(65) }, { releaseId: '12' },
+      { seeds: -1 }, { leeches: Number.MAX_SAFE_INTEGER + 1 }]
+      .map(fields => ({ ...searchResult, releases: [{ ...release, ...fields }] })),
+    { op: 'select', id: command, ok: true, submissionId: 'abc' },
+    { op: 'select', id: command, ok: false, code: 'UNKNOWN_CODE' },
+    { op: 'search', id: command, ok: false, code: 'SEARCH_UNAVAILABLE', detail: token },
+  ]) assert.equal(parseCinemaReply(replyUpdate(invalid), peer), null);
 });

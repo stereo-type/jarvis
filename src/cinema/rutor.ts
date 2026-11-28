@@ -19,22 +19,39 @@ const maxSearchBytes = 2 * 1024 * 1024;
 export class TrackerError extends Error {
   readonly code: string;
   readonly retryable: boolean;
-  constructor(code: string, message: string, retryable = false) {
+  readonly detail: string;
+  constructor(code: string, message: string, retryable = false, detail = '') {
     super(message);
     this.code = code;
     this.retryable = retryable;
+    this.detail = detail;
   }
 }
 
 function trackerError(error: unknown): TrackerError {
   if (error instanceof TrackerError) return error;
-  const cause = error instanceof Error ? error.cause as NodeJS.ErrnoException | undefined : undefined;
-  const code = cause?.code ?? '';
-  if (['ENOTFOUND','EAI_AGAIN'].includes(code)) return new TrackerError('RUTOR_DNS','DNS не вернул адрес RuTor.',true);
-  if (error instanceof Error && error.name==='TimeoutError' || ['UND_ERR_CONNECT_TIMEOUT','ETIMEDOUT'].includes(code))
-    return new TrackerError('RUTOR_TIMEOUT','Истекло время ожидания ответа RuTor.',true);
-  if (/CERT|TLS|SSL/.test(code)) return new TrackerError('RUTOR_TLS','Ошибка защищённого соединения с RuTor.');
-  return new TrackerError('RUTOR_NETWORK','Не удалось получить ответ от RuTor.',true);
+  // Fetch can wrap socket errors twice, or return separate errors for IPv4 and IPv6.
+  // Persist only known system codes. Exception messages can contain URLs and credentials.
+  const codes = new Set<string>();
+  function collect(value:unknown, depth:number) {
+    if (depth>5 || !value || typeof value!=='object') return;
+    if ('code' in value && typeof value.code==='string' &&
+        /^(?:E(?:PIPE|PROTO|ACCES|PERM|CONNRESET|CONNREFUSED|CONNABORTED|NETUNREACH|HOSTUNREACH|ADDRNOTAVAIL|TIMEDOUT|NOTFOUND|AI_AGAIN)|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|ABORTED)|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|ERR_TLS_CERT_ALTNAME_INVALID|UNABLE_TO_GET_ISSUER_CERT_LOCALLY)$/.test(value.code)) codes.add(value.code);
+    if ('cause' in value) collect(value.cause,depth+1);
+    if ('errors' in value && Array.isArray(value.errors)) for(const inner of value.errors.slice(0,8)) collect(inner,depth+1);
+  }
+  collect(error,0);
+  const detail=[...codes].join(', ');
+  const has=(...keys:string[])=>keys.some(k=>codes.has(k));
+  if (has('ENOTFOUND','EAI_AGAIN')) return new TrackerError('RUTOR_DNS','DNS не вернул адрес RuTor.',true,detail);
+  if ((error instanceof Error && error.name==='TimeoutError') || has('UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','ETIMEDOUT'))
+    return new TrackerError('RUTOR_TIMEOUT','Истекло время ожидания ответа RuTor.',true,detail);
+  if (has('ECONNRESET','ECONNABORTED','EPIPE','UND_ERR_SOCKET')) return new TrackerError('RUTOR_RESET','Соединение оборвалось.',true,detail);
+  if (has('ECONNREFUSED')) return new TrackerError('RUTOR_REFUSED','В соединении отказано.',true,detail);
+  if (has('ENETUNREACH','EHOSTUNREACH','EADDRNOTAVAIL')) return new TrackerError('RUTOR_ROUTE','Сетевой адрес недоступен из worker.',true,detail);
+  if (has('EACCES','EPERM')) return new TrackerError('RUTOR_DENIED','Система запретила соединение.',false,detail);
+  if (/CERT|TLS|ISSUER|VERIFY|EPROTO/.test(detail)) return new TrackerError('RUTOR_TLS','Ошибка защищённого соединения с RuTor.',false,detail);
+  return new TrackerError('RUTOR_NETWORK','Не удалось получить ответ от RuTor.',true,detail);
 }
 
 async function readLimited(response: Response, limit: number): Promise<Buffer> {
@@ -109,12 +126,19 @@ export async function searchReleases(query: string, limit: number, fetcher: type
   // A segment of only one or two dots would be normalized by URL before sending.
   const path = "/search/0/0/100/2/" + encodeURIComponent(/^\.{1,2}$/.test(term) ? term + " " : term) + "/";
   const request = (origin: string) => getBytes(new URL(path, origin), searchOrigins, maxSearchBytes, AbortSignal.timeout(20_000), fetcher);
-  let lastError: TrackerError | undefined;
+  const diagnostics:string[]=[];
+  let retryable=false;
   for (const origin of searchOrigins) {
     try { return parseResults(await request(origin),limit); }
-    catch (error) { lastError=trackerError(error); }
+    catch (error) {
+      const reason=trackerError(error);
+      diagnostics.push(new URL(origin).hostname+' — '+reason.message+(reason.detail?' ('+reason.detail+')':''));
+      retryable ||= reason.retryable;
+      if (diagnostics.length===searchOrigins.length)
+        throw new TrackerError(reason.code,reason.message,retryable,diagnostics.join('\n'));
+    }
   }
-  throw lastError;
+  throw new Error('Список зеркал RuTor пуст.');
 }
 
 function invalidMetadata(): never {

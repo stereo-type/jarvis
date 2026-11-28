@@ -1,0 +1,97 @@
+import type { Pool } from 'pg';
+import type { CallResult } from '../runner/service-call.ts';
+import { parseCinemaReply, sendCinemaCommand, TelegramDeliveryError, type CinemaCommand, type CinemaReply } from './telegram.ts';
+
+export type CinemaRun = {id:string; actor:string; step:string; command:string; attempts:number};
+export type CinemaResult = CallResult | {pending:true; detail?:string};
+type CommandRow = { command:string; peer:string; request:CinemaCommand; reply:CinemaReply|null; expired:boolean; refused:boolean; local_detail:string };
+
+export class FilmobotCommands {
+  private pool:Pool;
+  private env:NodeJS.ProcessEnv;
+  private send:typeof sendCinemaCommand;
+
+  constructor(pool:Pool, env:NodeJS.ProcessEnv, send=sendCinemaCommand) {
+    this.pool=pool;
+    this.env=env;
+    this.send=send;
+  }
+
+  get available() {
+    return this.env.JARVIS_CINEMA_ENABLED==='true' && Boolean(this.env.JARVIS_BOT_TOKEN && this.env.JARVIS_FILMOBOT_ID);
+  }
+
+  async find(command:string) {
+    const {rows}=await this.pool.query<CommandRow>(`SELECT command,peer,request,reply,refused,local_detail,deadline<=now() AS expired
+      FROM jarvis_filmobot_commands WHERE command=$1`,[command]);
+    return rows[0];
+  }
+
+  async start(run:CinemaRun, request:CinemaCommand, detail=''):Promise<CinemaResult> {
+    await this.pool.query(`INSERT INTO jarvis_filmobot_commands(command,run,step,peer,request,local_detail)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(command) DO NOTHING`,
+      [run.command,run.id,run.step,this.env.JARVIS_FILMOBOT_ID,request,detail]);
+    return this.resume(run,(await this.find(run.command))!);
+  }
+
+  async resume(run:CinemaRun, row:CommandRow):Promise<CinemaResult> {
+    const peer=this.env.JARVIS_FILMOBOT_ID;
+    const token=this.env.JARVIS_BOT_TOKEN;
+    const fail=(code:string):CallResult=>({ok:false,code,retryable:false,ambiguous:false,delay:0,detail:row.local_detail});
+    if (!row.reply && !row.refused && !row.expired && this.available && row.peer===peer && token) {
+      // Claim before I/O. Retries address the same bot with the same command and selection.
+      const claim=await this.pool.query<{tries:number}>(`UPDATE jarvis_filmobot_commands
+        SET tries=tries+1,next_send=now()+interval '60 seconds' WHERE command=$1 AND reply IS NULL AND NOT refused
+        AND tries<3 AND next_send<=now() AND deadline>now() RETURNING tries`,[run.command]);
+      if (claim.rowCount) {
+        try { await this.send(token,row.peer,row.request,undefined,this.env.JARVIS_FILMOBOT_USERNAME); }
+        catch (err) {
+          if (err instanceof TelegramDeliveryError && err.code==='rejected' && claim.rows[0]!.tries===1)
+            await this.pool.query('UPDATE jarvis_filmobot_commands SET refused=true WHERE command=$1 AND reply IS NULL',[run.command]);
+        }
+        row=(await this.find(run.command))!;
+      }
+    }
+    const reply=row.reply;
+    if (!reply) {
+      if (row.refused) return fail('FILMOBOT_COMMAND_REJECTED');
+      if (row.expired || row.peer!==peer || !this.available)
+        return fail(row.request.op==='select'?'HANDOFF_UNCERTAIN':'FILMOBOT_SEARCH_NO_REPLY');
+      return {pending:true,detail:row.local_detail};
+    }
+    if (!reply.ok) return fail(reply.code==='SEARCH_UNAVAILABLE'?'FILMOBOT_SEARCH_UNAVAILABLE':reply.code);
+    if (reply.op==='select' && row.request.op==='select') {
+      return {ok:true,data:{submissionId:reply.submissionId,releaseId:row.request.releaseId,status:'submitted'}};
+    }
+    if (reply.op!=='search' || row.request.op!=='search') return fail('FILMOBOT_COMMAND_REJECTED');
+    // Actor and local TTL are set by Jarvis; the remote snapshot ID alone cannot authorize selection.
+    await this.pool.query('DELETE FROM jarvis_cinema_searches WHERE expires<=now()');
+    const saved=await this.pool.query<{expires:Date}>(`INSERT INTO jarvis_cinema_searches(id,actor,expires,releases,remote_id,peer)
+      SELECT $1,$2,least($3::timestamptz,now()+interval '30 minutes'),$4,$5,$6 WHERE $3::timestamptz>now()
+      ON CONFLICT(id) DO UPDATE SET id=excluded.id WHERE jarvis_cinema_searches.actor=excluded.actor
+      AND jarvis_cinema_searches.remote_id=excluded.remote_id RETURNING expires`,
+      [run.command,run.actor,reply.expiresAt,JSON.stringify(reply.releases),reply.searchId,row.peer]);
+    if (!saved.rowCount) return fail('SELECTION_EXPIRED');
+    return {ok:true,data:{searchId:run.command,expiresAt:saved.rows[0]!.expires.toISOString(),releases:reply.releases}};
+  }
+
+  async receive(update:unknown, peer:string) {
+    const reply=parseCinemaReply(update,peer);
+    if (!reply) return false;
+    // An in-progress reply is provisional. Filmobot can reply to the next retry with its durable receipt.
+    if (!reply.ok && reply.code==='REQUEST_IN_PROGRESS') return true;
+    const count=reply.ok && reply.op==='search'?reply.releases.length:0;
+    const saved=await this.pool.query(`UPDATE jarvis_filmobot_commands SET reply=$4 WHERE command=$1 AND peer=$2
+      AND request->>'op'=$3 AND tries>0 AND (reply IS NULL OR reply->>'code'='HANDOFF_UNCERTAIN')
+      AND (request->>'op'<>'search' OR (request->>'limit')::integer>=$5)`,
+      [reply.id,peer,reply.op,reply,count]);
+    if(saved.rowCount) await this.wake(reply.id);
+    return true;
+  }
+
+  async wake(command:string) {
+    await this.pool.query(`UPDATE jarvis_runs r SET step=c.step,status='ready',due=now() FROM jarvis_filmobot_commands c
+      WHERE c.command=$1 AND r.id=c.run AND r.command=c.command AND r.lease IS NULL AND c.reply IS NOT NULL AND
+      (r.status='ready' OR r.status='done' AND c.request->>'op'='select' AND c.reply->>'code' IS DISTINCT FROM 'HANDOFF_UNCERTAIN')`,[command]);
+  }
+}
