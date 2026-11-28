@@ -17,7 +17,7 @@ const assets = new Map<string, [string, string]>([
   ['/editor.js', ['web/editor.js','text/javascript']],
   ['/editor.css', ['web/editor.css','text/css']],
   ['/style.css', ['web/style.css','text/css']],
-  ['/robot.jpg', ['jarvis-robot-640x360.jpg','image/jpeg']],
+  ['/robot.jpg', ['web/assets/jarvis-robot-640x360.jpg','image/jpeg']],
   ['/react.js', ['node_modules/react/umd/react.production.min.js','text/javascript']],
   ['/react-dom.js', ['node_modules/react-dom/umd/react-dom.production.min.js','text/javascript']],
   ['/htm.js', ['node_modules/htm/dist/htm.module.js','text/javascript']],
