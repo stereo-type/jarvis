@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { chromium } from 'playwright-core';
 import { Runner } from '../../src/runner/engine.ts';
 import { launchData } from './init-data.ts';
+import { activateLegacyCinema } from './cinema-fixture.ts';
 
 test('редактор на мобильном экране сохраняет черновик, проверяет связи и публикует immutable revision', {timeout:90000}, async t => {
   const app='http://app:8080';
@@ -17,6 +18,7 @@ test('редактор на мобильном экране сохраняет �
   const request=(path:string,token:string,data?:unknown)=>fetch(app+path,{method:data===undefined?'GET':'POST',
     headers:{authorization:'Bearer '+token,'content-type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});
   const owner=await login(42), member=await login(43);
+  const nextRevision=await activateLegacyCinema(app,owner);
   for (const path of ['/api/credentials', '/api/connections']) {
     assert.equal((await request(path,member)).status,403);
     const catalog=await request(path,owner);
@@ -80,11 +82,11 @@ test('редактор на мобильном экране сохраняет �
   await page.locator('[data-node="found"]').click();
   assert.equal(await page.getByLabel('success',{exact:true}).inputValue(),'found');
   await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
-  await page.getByText('Опубликована версия 2.',{exact:true}).waitFor();
-  const published=await read();assert.equal(published.revision,2);assert.equal(published.version,null);
+  await page.getByText('Опубликована версия '+nextRevision+'.',{exact:true}).waitFor();
+  const published=await read();assert.equal(published.revision,nextRevision);assert.equal(published.version,null);
   assert.equal(published.graph.nodes.find((n:{id:string})=>n.id==='search').args.limit,3);
   assert.equal((await runner.view(oldRun,'42')).revision,1);
-  assert.equal((await runner.view(await runner.start(workflow,'42'),'42')).revision,2);
+  assert.equal((await runner.view(await runner.start(workflow,'42'),'42')).revision,nextRevision);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   await page.getByRole('button',{name:'Добавить узел'}).click();
   await page.getByLabel('Заголовок узла').fill('Новый финал');
@@ -102,7 +104,7 @@ test('редактор на мобильном экране сохраняет �
   form.fields.push({key:'year',label:'Год выпуска',type:'string',maxLength:4});
   await page.locator('input[type=file]').setInputFiles({name:'workflow.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fromFile))});
   await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
-  await page.getByText('Опубликована версия 3.',{exact:true}).waitFor();
+  await page.getByText('Опубликована версия '+(nextRevision+1)+'.',{exact:true}).waitFor();
   const current=await runner.start(workflow,'42');
   const screen=await runner.view(current,'42');
   assert.ok('fields' in screen && Array.isArray(screen.fields));assert.equal(screen.fields.length,2);
@@ -119,7 +121,7 @@ test('редактор на мобильном экране сохраняет �
   assert.deepEqual(saves.map(r=>r.status).sort(),[200,409]);
   const saved=await read();const publish={revision:latest.revision,version:saved.version};
   const concurrent=await Promise.all([request(endpoint+'/publish',owner,publish),request(endpoint+'/publish',owner,publish)]);
-  assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);assert.equal((await read()).revision,4);
+  assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);assert.equal((await read()).revision,nextRevision+2);
 });
 
 test('сбой истории не блокирует поиск, диагностика прав скрыта от участника', async t=>{
@@ -130,8 +132,14 @@ test('сбой истории не блокирует поиск, диагнос
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(launchData(43))+',ready(){},expand(){},onEvent(){},offEvent(){}}};'}));
   await page.route('**/api/runs',route=>route.request().method()==='GET'
     ? route.fulfill({status:503,json:{error:'История недоступна'}}) : route.continue());
+  const browserErrors:string[]=[];
+  page.on('pageerror',error=>browserErrors.push(error.message));
   await page.goto('http://app:8080');
-  await page.getByRole('button',{name:'Открыть Кино'}).click();
+  try {
+    await page.getByRole('button',{name:'Открыть Кино'}).click({timeout:10000});
+  } catch (error) {
+    assert.fail(String(error)+' · '+await page.locator('body').innerText()+' · '+browserErrors.join(', '));
+  }
   await page.getByText(/История недоступна/).waitFor();
   assert.equal(await page.getByText(/Доступ к редактору|canEdit:|Telegram ID на сервере/).count(),0);
   assert.equal(await page.getByRole('button',{name:'Редактор workflow'}).count(),0);

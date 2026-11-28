@@ -150,7 +150,7 @@ function App({profile, api, logout}) {
     return ()=>{live=false;clearTimeout(timer);};
   },[page,api]);
   useEffect(() => {
-    if (!run || run.status!=='ready') return;
+    if (!run || run.type || run.status!=='ready') return;
     let live=true, timer;
     async function poll() {
       try {
@@ -167,13 +167,13 @@ function App({profile, api, logout}) {
 
   useEffect(()=>{
     setSlow(false);
-    if(run?.status!=='ready') return;
+    if(run?.type || run?.status!=='ready') return;
     const timer=setTimeout(()=>setSlow(true),20000);
     return ()=>clearTimeout(timer);
   },[run?.id,run?.step,run?.status]);
   useEffect(()=>{
     setExpired(false);
-    if(!run?.choices || !run.expiresAt) return;
+    if(run?.type || !run?.choices || !run.expiresAt) return;
     let live=true, timer;
     async function refresh() {
       setExpired(true);
@@ -206,19 +206,28 @@ function App({profile, api, logout}) {
     try {await fn();} catch(e){setError(e.message || 'Ошибка соединения');}
     finally{lock.current=false;setBusy(false);}
   }
-  const open = id => doAction(async()=>{setRun(await api(id?'runs/'+id:'runs',id?undefined:{}));setJournal(null);});
-  const startFamily = workflow => doAction(async()=>{
+  async function createRun(workflow) {
     const pending=familyStarts.current;
     if(!pending.has(workflow))pending.set(workflow,crypto.randomUUID());
     const next=await api('workflows/'+encodeURIComponent(workflow)+'/runs',{requestId:pending.get(workflow)});
     pending.delete(workflow);
+    return next;
+  }
+  const open = id => doAction(async()=>{
+    const next=id ? await api('runs/'+id) : cinemaCard?.schemaVersion==='jarvis.workflow/v2'
+      ? await createRun(cinemaId) : await api('runs',{});
+    setRun(next);
+    setJournal(null);
+  });
+  const startFamily = workflow => doAction(async()=>{
+    const next=await createRun(workflow);
     setFilter(workflow);
     navigate('runs');
     setFamilyRun(next);
   });
   const openFamily = id => doAction(async()=>{
     const next=await api('runs/'+id);
-    if(next.workflow===cinemaId && !next.type) {
+    if(next.workflow===cinemaId) {
       navigate('cinema');
       setRun(next);
     } else setFamilyRun(next);
@@ -273,6 +282,9 @@ function App({profile, api, logout}) {
       <button key=${r.id} disabled=${busy} className="row" onClick=${()=>open(r.id)}>
         <span><strong>${r.query}</strong><small>${new Date(r.createdAt).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</small></span>
         <span className="tag">${labels[r.step] ?? 'В работе'}</span></button>`)}</section>`;
+  else if(run.type) content=h`<${WorkflowRun} key=${run.id} initial=${run} api=${api} cinema=${true}
+    formEnabled=${cinemaEnabled} selectionEnabled=${Boolean(cinema?.canSend)} selectionMessage=${cinema?.message} />
+    ${cinemaEnabled && button('Новый поиск',()=>open(),true)}`;
   else if(run.fields) content=h`<${WorkflowForm} key=${run.id+':'+run.step} run=${run} busy=${busy} enabled=${cinemaEnabled} cinema=${run.fields.length===1 && run.fields[0].key==='query'} submit=${data=>act('submit',data)}/>`;
   else if(run.choices) content=h`<section className="panel"><h1>${run.title}</h1>
     <p>${expired?'Время выбора истекло. Обновляем статус…':cinema?.message ?? (run.executor==='filmobot'?'Раздачи нашёл Filmobot. Выбери одну для передачи в uTorrent.':'Выбранный файл .torrent будет передан в uTorrent.')}</p>

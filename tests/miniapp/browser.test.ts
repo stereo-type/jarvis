@@ -19,6 +19,12 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   assert.equal((await login(launchData(999))).status,403);
   assert.equal((await login(launchData(42,1))).status,401);
   assert.equal((await login(launchData().replace('fixture','wrong'))).status,401);
+  const fixtureSession=await login(launchData());
+  assert.equal(fixtureSession.status,200);
+  const headers={authorization:'Bearer '+(await fixtureSession.json()).token};
+  const card=await fetch(app+'/api/workflows/cinema.search-and-download',{headers});
+  assert.equal(card.status,200);
+  assert.equal((await card.json()).revision,1);
 
   const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
   t.after(()=>browser.close());

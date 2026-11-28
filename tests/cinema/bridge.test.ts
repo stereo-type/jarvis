@@ -626,6 +626,9 @@ test('установленный граф Кино воспроизводит л
   const nativeFile=Buffer.concat([Buffer.from('d4:info'),nativeInfo,Buffer.from('e')]);
   const nativeHash=createHash('sha1').update(nativeInfo).digest('hex');
   const nativeDigest=createHash('sha256').update(nativeFile).digest('hex');
+  const legacyInfo=Buffer.from(info.toString().replace('fixture.bin','legacy2.bin'));
+  const legacyFile=Buffer.concat([Buffer.from('d4:info'),legacyInfo,Buffer.from('e')]);
+  const legacyHash=createHash('sha1').update(legacyInfo).digest('hex');
   const mirrors:string[]=[];
   const documents:{command:string;text:string;files:number;storedDigest:string|null}[]=[];
   const commands:{op:'search'|'select';command:string;text:string;downloads:number;files:Record<string,string>}[]=[];
@@ -636,10 +639,11 @@ test('установленный граф Кино воспроизводит л
     mirrors.push(new URL(String(url)).hostname);
     if (query==='Empty') return new Response('<p>Результатов поиска 0</p><table id="index"></table>');
     if (query==='Broken') return new Response(null,{status:503});
-    return new Response(foundPage);
+    return new Response(query==='Previous revision' ? foundPage.replace(nativeHash,legacyHash) : foundPage);
   });
   let downloads=0;
   const download=(id:string,sum:string)=>downloadTorrent(id,sum,async()=>{
+    if (sum===legacyHash) return new Response(Uint8Array.from(legacyFile));
     downloads++;
     return new Response(Uint8Array.from(nativeFile));
   });
@@ -653,7 +657,7 @@ test('установленный граф Кино воспроизводит л
         const [,wireId,wireDigest]=caption.split(' ');
         assert.equal(form.get('chat_id'),'2000');
         assert.equal(wireId,command);
-        assert.equal(wireDigest,nativeDigest);
+        assert.equal(wireDigest,sum);
         const response=await filmobot('send',{command:wireId,digest:wireDigest,
           bytes:Buffer.from(await attachment.arrayBuffer()).toString('base64')});
         documents.push({command,...response});
@@ -672,16 +676,63 @@ test('установленный граф Кино воспроизводит л
   function fresh() {
     const telegram=new NativeCinemaTelegram(pool,local,env,transport);
     const native=new NativeRuntime(pool,{operations:[...nativeLocalRegistrations(local),...telegram.registrations()],selection:local});
-    return new Runner(pool,env,undefined,native,telegram);
+    const oldCinema=new CinemaBridge(pool,env,{search,download,send:transport.sendDocument});
+    return new Runner(pool,env,oldCinema,native,telegram);
   }
   let runner=fresh();
   await runner.cinema.setReplyRouteReady(true);
   const editor=new WorkflowEditor(pool,runner.native.registry);
+  const original=await editor.read(cinemaWorkflowId);
+  assert.equal(original.graph.schemaVersion,'jarvis.workflow/v1');
+  const edit=await editor.write(cinemaWorkflowId,'draft',{
+    revision:original.revision,version:original.version,graph:{...original.graph,title:'Кино с сохранённой правкой'},
+  },'42');
+  assert.ok('graph' in edit);
+  const publishedLegacy=await editor.write(cinemaWorkflowId,'publish',{revision:edit.revision,version:edit.version},'42');
+  assert.ok('graph' in publishedLegacy);
+  const preservedDraft=await editor.write(cinemaWorkflowId,'draft',{
+    revision:publishedLegacy.revision,version:publishedLegacy.version,
+    graph:{...publishedLegacy.graph,title:'Черновик до переключения'},
+  },'42');
+  assert.ok('graph' in preservedDraft);
   const installed=await installCinema(pool,runner.native.registry);
   const current=await editor.read(cinemaWorkflowId);
+  assert.equal(current.publishedRevision,publishedLegacy.revision);
+  assert.equal(current.version,preservedDraft.version);
+  assert.deepEqual(current.graph,preservedDraft.graph);
   assert.notEqual(current.publishedRevision,installed.revision);
+  assert.ok(current.publishedRevision);
+  const legacyRun=await runner.startPublished(cinemaWorkflowId,'42',randomUUID());
+  await runner.act(legacyRun,'42','query','submit',{query:'Previous revision'});
+  await drain();
+  const legacyChoice=await runner.view(legacyRun,'42');
+  assert.equal(legacyChoice.step,'choose');
+  assert.equal(legacyChoice.revision,current.publishedRevision);
+  await runner.act(legacyRun,'42','choose','select',{value:'rutor:7'});
+  await drain();
+  const legacyDoc=documents.shift()!;
+  assert.equal(legacyDoc.files,1);
+  assert.equal((await runner.view(legacyRun,'42')).step,'enqueue');
+  await filmobot('consume');
+  mirrors.length=0;
+
   await editor.changePublication(cinemaWorkflowId,'42','publish',{publishedRevision:current.publishedRevision,revision:installed.revision});
+  runner=fresh();
   const {login,webhook}=await miniApp(t,pool,runner);
+  const reducedMode=new Runner(pool,{...env,APP_CINEMA_ENABLED:'search'});
+  await reducedMode.receiveCinemaUpdate({message:{chat:{type:'private',id:2000},
+    from:{id:2000,is_bot:true},text:legacyDoc.text}});
+  await drain();
+  const recovered=await runner.view(legacyRun,'42');
+  assert.equal(recovered.step,'submitted');
+  assert.equal(recovered.revision,current.publishedRevision);
+  assert.equal('receipt' in recovered && recovered.receipt,legacyDoc.command);
+  await assert.rejects(runner.view(legacyRun,'43'),/Запуск не найден/);
+  const draftAfterSwitch=await editor.read(cinemaWorkflowId);
+  assert.equal(draftAfterSwitch.publishedRevision,installed.revision);
+  assert.equal(draftAfterSwitch.version,preservedDraft.version);
+  assert.deepEqual(draftAfterSwitch.graph,preservedDraft.graph);
+  await editor.write(cinemaWorkflowId,'discard',{revision:draftAfterSwitch.revision,version:draftAfterSwitch.version},'42');
   const api=await login(42);
   const other=await login(43);
   const start=async(query:string)=>{
@@ -691,10 +742,10 @@ test('установленный граф Кино воспроизводит л
     await api(path+'/actions',{step:'query',event:'submit',data:{query,stepId:run.stepId}});
     return {id:run.id,path};
   };
-  const drain=async()=>{
+  async function drain() {
     for (let attempt=0; attempt<40; attempt++) if (!await runner.tick()) return;
     assert.fail('Native runner не дошёл до ожидания или результата.');
-  };
+  }
   const send=()=>runner.telegram!.tick(runner.native);
   const age=async(runId:string,kind:'event'|'ui')=>{
     await pool.query("UPDATE jarvis_native_waits SET deadline=now()-interval '1 second' WHERE run=$1 AND kind=$2 AND status='open'",[runId,kind]);
@@ -773,4 +824,53 @@ test('установленный граф Кино воспроизводит л
   await age(expired.id,'ui');
   assert.equal((await api(expired.path)).step,'expired');
   assert.equal(await send(),false);
+
+  const docBeforeEdit=await editor.read(cinemaWorkflowId);
+  assert.equal(docBeforeEdit.graph.schemaVersion,'jarvis.workflow/v2');
+  const rewired={...docBeforeEdit.graph,edges:docBeforeEdit.graph.edges.map(edge=>
+    edge.from.nodeId==='search' && edge.from.port==='empty' ? {...edge,to:{...edge.to,nodeId:'fallback-mode'}} : edge)};
+  const draft=await editor.write(cinemaWorkflowId,'draft',{revision:docBeforeEdit.revision,version:docBeforeEdit.version,graph:rewired},'42');
+  assert.ok('graph' in draft);
+  const changed=await editor.write(cinemaWorkflowId,'publish',{revision:draft.revision,version:draft.version},'42');
+  assert.ok('graph' in changed);
+  const repeat=await api('/api/workflows/'+cinemaWorkflowId+'/runs',{requestId:randomUUID()});
+  assert.equal(repeat.revision,changed.publishedRevision);
+  assert.notEqual(repeat.revision,installed.revision);
+  await api('/api/runs/'+repeat.id+'/actions',{step:'query',event:'submit',data:{query:'Empty'}});
+  await drain();
+  assert.equal(await send(),true);
+  assert.deepEqual(commands.map(command=>command.op),['search','select','search']);
+  assert.equal(await webhook(commands[2]!.text),200);
+  await drain();
+  assert.equal((await api('/api/runs/'+repeat.id)).step,'choose');
+  assert.equal((await api(empty.path)).step,'empty');
+  assert.equal((await api(empty.path)).revision,installed.revision);
+
+  const emptyReplies=new Set<string>();
+  for (let i=0; i<2; i++) {
+    const run=await api('/api/workflows/'+cinemaWorkflowId+'/runs',{requestId:randomUUID()});
+    const path='/api/runs/'+run.id;
+    await api(path+'/actions',{step:'query',event:'submit',data:{query:'Empty'}});
+    await drain();
+    assert.equal(await send(),true);
+    const dispatched=commands.at(-1)!;
+    assert.equal(dispatched.op,'search');
+    emptyReplies.add(dispatched.command);
+    const response='filmobot.cinema/1 '+JSON.stringify({op:'search',id:dispatched.command,ok:true,
+      searchId:randomUUID(),expiresAt:new Date(Date.now()+60_000).toISOString(),releases:[]});
+    assert.equal(await webhook(response),200);
+    await drain();
+    assert.equal((await api(path)).step,'empty');
+  }
+  assert.equal(emptyReplies.size,2);
+
+  await editor.changePublication(cinemaWorkflowId,'42','publish',{
+    publishedRevision:changed.publishedRevision,revision:current.publishedRevision,
+  });
+  runner=fresh();
+  const rollback=await runner.startPublished(cinemaWorkflowId,'42',randomUUID());
+  assert.equal((await runner.view(rollback,'42')).revision,current.publishedRevision);
+  assert.equal((await runner.view(repeat.id,'42')).revision,changed.publishedRevision);
+  assert.equal((await runner.view(legacyRun,'42')).step,'submitted');
+  assert.equal(documents.length,2);
 });

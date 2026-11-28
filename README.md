@@ -13,7 +13,8 @@ Jarvis ищет фильм на Ubuntu и отправляет выбранны�
 | Архитектурное решение и контракт вызова в первой реализации | [Спецификация](docs/superpowers/specs/2026-11-22-service-contract.md) |
 | Как указать адрес сервиса, credential и доступные операции | [Подключение Filmobot](examples/services/filmobot.connection.json) |
 | Параметры поиска, выбор раздачи и ответ о передаче файла | [OpenAPI Filmobot](examples/services/filmobot.openapi.json) |
-| Полный граф от поля поиска до результата | [Workflow «Найти и скачать фильм»](examples/workflows/cinema-search.json) |
+| Установочный граф от поиска до квитанции | [Нативный workflow «Кино»](examples/workflows/cinema-search-v2.json) |
+| Исходный граф для совместимости и отката | [Workflow v1 «Найти и скачать фильм»](examples/workflows/cinema-search.json) |
 | Этапы и критерии приёмки первой реализации | [План от 22 ноября](docs/superpowers/plans/2026-11-22-jarvis.md) |
 
 ## Проверить сценарий локально
@@ -31,7 +32,7 @@ make test-deploy
 make test-editor
 ```
 
-`make validate` читает подключение, OpenAPI Filmobot и граф кино. Успешный результат содержит две доступные операции и 11 проверенных узлов. Для своих файлов передай пути внутри проекта: `make validate CONNECTION=examples/services/filmobot.connection.json WORKFLOW=examples/workflows/cinema-search.json`. Файлы открываются только для чтения. Секреты, запущенный Filmobot и доступ к Telegram для этой команды не требуются. `make test` проверяет строгие типы TypeScript и запускает тесты в контейнере.
+`make validate` читает подключение, OpenAPI Filmobot и граф кино. Успешный результат содержит две доступные операции и 11 проверенных узлов. Для своих файлов передай пути внутри проекта: `make validate CONNECTION=examples/services/filmobot.connection.json WORKFLOW=examples/workflows/cinema-search.json`. Для установленного графа выполните `make validate WORKFLOW=examples/workflows/cinema-search-v2.json`. Обе проверки открывают файлы только для чтения. Для них достаточно файлов репозитория. `make test` проверяет строгие типы TypeScript и запускает тесты в контейнере.
 
 ## Telegram Mini App на сервере
 

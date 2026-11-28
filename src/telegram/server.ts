@@ -249,11 +249,12 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         if (route[2] === '/history' && req.method === 'GET') return json(res,200,await runner.history(id,actor));
         if (route[2] === '/actions' && req.method === 'POST') {
           const input = action.parse(await body(req));
-          if (await runner.isLegacyCinemaRun(id,actor)) {
+          const format=await runner.cinemaRunFormat(id,actor);
+          if (format) {
             const status=cinemaStatus();
             if (input.event!=='cancel' && (!status.enabled || input.event==='select' && !status.canSend))
               throw new HttpError(503,status.message ?? 'Передача в Filmobot недоступна.');
-            if (input.step==='query' && input.event==='submit') {
+            if (format==='legacy' && input.step==='query' && input.event==='submit') {
               const current=await runner.submitCinemaQuery(id,actor,input.data);
               return json(res,200,await runner.view(current,actor));
             }

@@ -103,3 +103,74 @@ test('семейный каталог публикует нативный гра
   await member.getByRole('button',{name:/Развилка поиска Версия 1/}).click();
   await member.getByRole('heading',{name:'Ветка выбрана'}).waitFor();
 });
+
+test('редактор Кино публикует переход для той же пустой выдачи и показывает другой trace', {timeout:90000}, async t=>{
+  const workflow='cinema.search-and-download';
+  const endpoint=app+'/api/admin/workflows/'+workflow;
+  const login=await fetch(app+'/api/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({initData:launchData()})});
+  assert.equal(login.status,200);
+  const headers={authorization:'Bearer '+(await login.json()).token,'content-type':'application/json'};
+  const initial=await (await fetch(endpoint,{headers})).json();
+  if (initial.hasDraft) {
+    const discard=await fetch(endpoint+'/discard',{method:'POST',headers,
+      body:JSON.stringify({revision:initial.revision,version:initial.version})});
+    assert.equal(discard.status,200);
+  }
+  const browser=await chromium.launch({executablePath:'/usr/bin/chromium',
+    args:['--no-sandbox','--disable-dev-shm-usage','--unsafely-treat-insecure-origin-as-secure='+app]});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(12000);
+  await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.fulfill({
+    contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(launchData())+',ready(){},expand(){},onEvent(){},offEvent(){}}};',
+  }));
+  await page.goto(app);
+  await page.getByRole('button',{name:'Редактор workflow'}).click();
+  const selector=page.getByLabel('Workflow',{exact:true});
+  if (await selector.count()) await selector.selectOption(workflow);
+  if (initial.publishedRevision!==2) {
+    const legacy=page.getByText('Файл и версии',{exact:true});
+    const native=page.getByText('Файл, триггеры и версии',{exact:true});
+    await legacy.or(native).waitFor();
+    if (await legacy.count()) await legacy.click();
+    else await native.click();
+    await page.getByRole('button',{name:'Активировать версию 2',exact:true}).click();
+  }
+
+  const openProbe=page.getByRole('button',{name:'Запустить пробу'});
+  await openProbe.waitFor();
+  await page.getByText('Подставные ответы',{exact:true}).click();
+  const fixtures={
+    search:{port:'empty',value:{}},
+    'fallback-mode':{port:'status',value:{value:true}},
+    'remote-search':{port:'queued',value:{correlationId:'124384eb-384b-4adb-9593-78b2f221f314',status:'queued'}},
+    'wait-search':{port:'empty',value:{}},
+  };
+  await page.getByLabel('Выходы операций (JSON)').fill(JSON.stringify(fixtures));
+  await page.getByRole('button',{name:'Применить JSON',exact:true}).click();
+  const probe=async()=>{
+    await openProbe.click();
+    await page.getByLabel('Название фильма',{exact:true}).fill('Пустой fixture');
+    await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+    await page.getByRole('heading',{name:'Ничего не найдено',exact:true}).waitFor();
+    const trace=page.getByRole('list',{name:'Журнал узлов'});
+    await trace.getByText(/search · empty ·/).first().waitFor();
+    return trace;
+  };
+  assert.equal(await (await probe()).getByText(/remote-search ·/).count(),0);
+  await page.getByLabel('Выбранный узел').selectOption('search');
+  await page.getByLabel('empty',{exact:true}).selectOption('fallback-mode');
+  const trace=await probe();
+  await trace.getByText(/remote-search · queued ·/).waitFor();
+  await trace.getByText(/wait-search · empty ·/).waitFor();
+  await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
+  await page.getByText(/Опубликована версия \d+\./).waitFor();
+  const active=await (await fetch(app+'/api/workflows/'+workflow,{headers})).json();
+  assert.ok(active.revision>2);
+  await page.getByRole('button',{name:'На главную',exact:true}).click();
+  await page.getByRole('button',{name:'Открыть Кино',exact:true}).click();
+  await page.getByRole('button',{name:'Найти фильм',exact:true}).click();
+  await page.getByRole('searchbox',{name:'Название фильма'}).waitFor();
+  await page.getByText('Версия '+active.revision,{exact:true}).waitFor();
+});

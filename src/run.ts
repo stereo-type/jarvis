@@ -17,8 +17,8 @@ async function main(args: string[]) {
     switch (command) {
       case 'migrate': return await migrate(pool);
       case 'publish': if (a && b) return await runner.publish(a,b); break;
-      case 'start': if (a && b) return await runner.start(a,b); break;
-      case 'start-published': if (a && b) return await runner.startPublished(a,b); break;
+      case 'start':
+      case 'start-published': if (a && b && /^[1-9][0-9]*$/.test(b)) return await runner.startPublished(a,b); break;
       case 'show': if (a && b) return await runner.view(a,b); break;
       case 'history': if (a && b) return await runner.history(a,b); break;
       case 'act': if (a && b && c && d) return await runner.act(a,b,c,d,JSON.parse(json ?? '{}')); break;

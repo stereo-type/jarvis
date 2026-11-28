@@ -21,13 +21,13 @@ pool.on('error', () => console.error('Потеряно соединение с P
 try {
   await migrate(pool);
   const runner = new Runner(pool);
-  await installCinema(pool,runner.native.registry);
+  const telegram = process.env.APP_CINEMA_TRANSPORT === 'telegram';
+  await installCinema(pool,runner.native.registry,telegram);
   const admins=configuredAdmins(process.env);
   const accounts=new Accounts(pool,auth.allowed,admins);
   await accounts.synchronizeRoles();
   const enabled = process.env.APP_CINEMA_ENABLED === 'true';
-  const telegram = enabled && process.env.APP_CINEMA_TRANSPORT === 'telegram';
-  let cinema = initialCinemaStatus(process.env.APP_CINEMA_ENABLED, process.env.APP_CINEMA_TRANSPORT==='telegram');
+  let cinema = initialCinemaStatus(process.env.APP_CINEMA_ENABLED, telegram);
   const shutdown = new AbortController();
   const probe=new CinemaProbe(pool);
   // The file is baked into the app image. Development runs may have no build metadata.
@@ -39,7 +39,7 @@ try {
   server.listen(Number(process.env.PORT ?? 8080),'0.0.0.0',() => console.log('Mini App готова'));
   const connections=new ConnectionResolver();
   const inbox=async () => {
-    while (telegram && !shutdown.signal.aborted) {
+    while (telegram && (enabled || connections.telegram()) && !shutdown.signal.aborted) {
       const lost=new AbortController();
       const disconnected=()=>lost.abort();
       const signal=AbortSignal.any([shutdown.signal,lost.signal]);
@@ -61,10 +61,10 @@ try {
             await runner.receiveCinemaUpdate(update,probe);
           },async()=>{
             await runner.cinema.setReplyRouteReady(true);
-            cinema={enabled:true,canSend:true};
+            if (enabled) cinema={enabled:true,canSend:true};
             console.info('Jarvis принимает ответы Filmobot через getUpdates');
           });
-        } else {
+        } else if (enabled) {
           const route=await client.query('SELECT ready FROM jarvis_filmobot_routes WHERE bot=$1 AND peer=$2',
             [bot,connection.peer]);
           cinema={enabled:true,canSend:route.rows[0]?.ready===true};
@@ -72,11 +72,11 @@ try {
       } catch (error) {
         if (!shutdown.signal.aborted) {
           const message=error instanceof TelegramInboxError?error.message:'Ошибка обработки очереди ответов Filmobot.';
-          cinema={enabled:true,canSend:false,checkedAt:new Date().toISOString(),message};
+          if (enabled) cinema={enabled:true,canSend:false,checkedAt:new Date().toISOString(),message};
           console.error('Кино:',message);
-          if (owned && !signal.aborted) await runner.cinema.setReplyRouteReady(false).catch(()=>{});
         }
       } finally {
+        if (owned && !lost.signal.aborted) await runner.cinema.setReplyRouteReady(false).catch(()=>{});
         client?.removeListener('error',disconnected);
         client?.release(true);
       }

@@ -18,7 +18,7 @@ type Snapshot = LegacySnapshot;
 type Run = {
   id: string; actor: string; workflow: string; revision: number; step: string;
   status: 'ready' | 'waiting' | 'done'; command: string; lease: string | null; attempts: number; uncertain: boolean;
-  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null; request_id:string|null;
+  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null; request_id:string|null; test_snapshot?:unknown;
   native: boolean; remote?:boolean; accepted?:boolean; queued?:boolean; deadline?:Date;
 };
 function compile(snapshot: Snapshot) {
@@ -150,10 +150,10 @@ export class Runner {
     return {runs, next: rows.length > limit ? runs.at(-1)!.id : null};
   }
 
-  async isLegacyCinemaRun(id: string, actor: string) {
+  async cinemaRunFormat(id: string, actor: string) {
     const run = await this.owned(id, actor);
-    return run.workflow === 'cinema.search-and-download' &&
-      (run.snapshot.graph as {schemaVersion: string}).schemaVersion === 'jarvis.workflow/v1';
+    if (run.workflow!=='cinema.search-and-download' || run.test_snapshot) return;
+    return run.native ? 'native' : 'legacy';
   }
 
   private async owned(id: string, actor: string, db:Pool|PoolClient=this.pool) {
@@ -198,10 +198,11 @@ export class Runner {
   }
 
   async recent(actor: string, workflow: string) {
-    const result = await this.pool.query(`WITH submitted AS (
-      SELECT id,step,status,created_at,revision,outputs->'query'->>'query' AS query FROM jarvis_runs
-      WHERE actor=$1 AND workflow=$2 AND nullif(trim(outputs->'query'->>'query'),'') IS NOT NULL
-    ), ranked AS (
+    const result = await this.pool.query(`WITH owned AS (
+      SELECT id,step,status,created_at,revision,
+        CASE WHEN native THEN outputs->'query'->'value'->>'query' ELSE outputs->'query'->>'query' END AS query
+      FROM jarvis_runs WHERE actor=$1 AND workflow=$2 AND resumed_run IS NULL AND test_snapshot IS NULL
+    ), submitted AS (SELECT * FROM owned WHERE nullif(trim(query),'') IS NOT NULL), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY revision,
         CASE WHEN status='ready' AND step IN ('search','found') THEN 'query:'||lower(trim(query)) ELSE id::text END
         ORDER BY created_at DESC,id DESC) AS position FROM submitted

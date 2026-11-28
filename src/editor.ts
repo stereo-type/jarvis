@@ -123,14 +123,16 @@ export class WorkflowEditor {
   }
   async published(workflow?: string) {
     const {rows} = await this.pool.query(`SELECT d.workflow AS id, d.revision,
-      d.snapshot->'graph'->>'title' AS title, coalesce(d.snapshot->>'description','') AS description
+      d.snapshot->'graph'->>'title' AS title, coalesce(d.snapshot->>'description','') AS description,
+      d.snapshot->'graph'->>'schemaVersion' AS "schemaVersion"
       FROM jarvis_workflows g JOIN jarvis_definitions d ON d.workflow=g.workflow AND d.revision=g.published_revision
       WHERE ($1::text IS NULL OR d.workflow=$1) ORDER BY d.workflow`, [workflow ?? null]);
+    const cards=rows.map(({schemaVersion,...card})=>schemaVersion==='jarvis.workflow/v2' ? {...card,schemaVersion} : card);
     if (workflow !== undefined) {
-      if (!rows[0]) throw new HttpError(404,'Workflow не найден.');
-      return rows[0];
+      if (!cards[0]) throw new HttpError(404,'Workflow не найден.');
+      return cards[0];
     }
-    return rows;
+    return cards;
   }
 
   async create(input: unknown) {

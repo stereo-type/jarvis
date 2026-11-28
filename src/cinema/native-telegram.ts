@@ -270,7 +270,7 @@ export class NativeCinemaTelegram {
       await this.pool.query('UPDATE jarvis_native_telegram_outbox SET uncertain=true WHERE command=$1',[command]);
       return true;
     }
-    const eventId=createHash('sha256').update(JSON.stringify([event,port,value])).digest('hex');
+    const eventId=createHash('sha256').update(JSON.stringify([command,event,port,value])).digest('hex');
     await runtime.receive({command,event,eventId,port,value});
     return true;
   }

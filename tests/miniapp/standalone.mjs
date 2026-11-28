@@ -21,7 +21,11 @@ const cinema=await (await fetch(origin+'/api/cinema',{headers})).json();
 assert.equal(cinema.enabled,true);
 assert.equal(cinema.canSend,false);
 assert.deepEqual(await (await fetch(origin+'/api/runs',{headers})).json(),[]);
-assert.equal((await fetch(origin+'/api/runs',{method:'POST',headers,body:'{}'})).status,201);
+const created=await fetch(origin+'/api/runs',{method:'POST',headers,body:'{}'});
+assert.equal(created.status,201);
+const cinemaRun=await created.json();
+assert.equal(cinemaRun.type,'ui.form');
+assert.equal(cinemaRun.revision,2);
 console.log('Автономный Jarvis: поиск доступен до подключения Filmobot.');
 
 // Capture fixture credentials in memory so CI never prints command output or cookie values.
