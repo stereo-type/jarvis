@@ -60,7 +60,7 @@ function checkBrowserWrite(req:IncomingMessage) {
     throw new HttpError(415,'Ожидается JSON');
 }
 
-export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, accounts: Accounts, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe) {
+export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, accounts: Accounts, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe, buildCommit: string | null = null) {
   const action = z.object({ step:z.string().max(100), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
   return createServer(async (req,res) => {
     res.setHeader('Cache-Control','no-store');
@@ -84,8 +84,8 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
       }
       if (path === '/api/session' && req.method === 'POST') {
         const {initData} = z.object({initData:z.string()}).strict().parse(await body(req));
-        const token=auth.login(initData);
-        await accounts.ensureTelegram(auth.actor('Bearer '+token));
+        const {token,actor,displayName}=auth.login(initData);
+        await accounts.ensureTelegram(actor,displayName);
         return json(res,200,{token});
       }
       if (path==='/api/login' && req.method==='POST') {
@@ -109,7 +109,7 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
       if (path==='/api/me' && req.method==='GET') {
         if (bearer!==undefined) await accounts.ensureTelegram(actor);
         return json(res,200,{telegramUserId:actor,role:canEdit?'admin':'user',canEdit,
-          ...(!canEdit && {reason:admins.size?'user_not_admin':'admins_not_configured'})});
+          ...(canEdit ? {buildCommit} : {reason:admins.size?'user_not_admin':'admins_not_configured'})});
       }
       const adminRoutes=['/api/users','/api/cinema/ping','/api/workflows'];
       if (!canEdit && adminRoutes.some(prefix=>path===prefix || path.startsWith(prefix+'/')))

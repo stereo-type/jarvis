@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Pool, type PoolClient } from 'pg';
 import { Accounts, configuredAdmins } from './accounts.ts';
 import { CinemaProbe } from './cinema/probe.ts';
@@ -27,7 +28,12 @@ try {
   let cinema = initialCinemaStatus(process.env.JARVIS_CINEMA_ENABLED, process.env.JARVIS_CINEMA_TRANSPORT==='telegram');
   const shutdown = new AbortController();
   const probe=new CinemaProbe(pool);
-  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe);
+  // The file is baked into the app image. Development runs may have no build metadata.
+  const revisionFile = await readFile(new URL('../REVISION', import.meta.url), 'utf8')
+    .catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error; });
+  const revision = revisionFile.trim();
+  const buildCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) ? revision : null;
+  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe,buildCommit);
   server.listen(Number(process.env.PORT ?? 8080),'0.0.0.0',() => console.log('Mini App готова'));
   const inbox=async () => {
     while (telegram && !shutdown.signal.aborted) {

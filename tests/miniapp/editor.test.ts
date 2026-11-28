@@ -23,7 +23,9 @@ test('редактор на мобильном экране сохраняет �
   }
   assert.equal((await fetch(app+'/api/me')).status,401);
   assert.deepEqual(await (await request('/api/me',member)).json(),{telegramUserId:'43',role:'user',canEdit:false,reason:'user_not_admin'});
-  assert.deepEqual(await (await request('/api/me',owner)).json(),{telegramUserId:'42',role:'admin',canEdit:true});
+  const {buildCommit,...profile}=await (await request('/api/me',owner)).json();
+  assert.ok(buildCommit===null || /^[0-9a-f]{40,64}$/.test(buildCommit));
+  assert.deepEqual(profile,{telegramUserId:'42',role:'admin',canEdit:true});
   const cinema=await (await request('/api/cinema',owner)).json();
   assert.equal(cinema.enabled,true);
   assert.equal(cinema.canSend,false);

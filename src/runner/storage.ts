@@ -12,6 +12,7 @@ export async function migrate(pool: Pool) {
         CHECK (password_role IS NULL OR password_role=role),
         CHECK (num_nonnulls(password_salt,password_hash,password_role) IN (0,3))
       );
+      ALTER TABLE jarvis_accounts ADD COLUMN IF NOT EXISTS display_name text;
       CREATE TABLE IF NOT EXISTS jarvis_web_sessions (
         digest bytea PRIMARY KEY, actor text NOT NULL REFERENCES jarvis_accounts ON DELETE CASCADE,
         role text NOT NULL CHECK (role IN ('admin','user')), expires timestamptz NOT NULL

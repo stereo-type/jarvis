@@ -38,7 +38,7 @@ test-deploy:
 	stack() { docker compose --env-file .env.example -p "$$project" -f compose.yaml -f tests/miniapp/standalone.yaml "$$@"; }; \
 	trap 'stack down -v' EXIT; \
 	stack up -d --build --wait --wait-timeout 90; \
-	stack exec -T app node --input-type=module < tests/miniapp/standalone.mjs
+	stack exec -T app node --input-type=module - "$$(git rev-parse --verify HEAD)" < tests/miniapp/standalone.mjs
 
 .PHONY: test-editor
 test-editor: dev-image

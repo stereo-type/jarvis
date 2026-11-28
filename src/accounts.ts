@@ -5,7 +5,7 @@ import { HttpError } from './telegram/auth.ts';
 export const WEB_SESSION_SECONDS = 12 * 60 * 60;
 type Role = 'admin' | 'user';
 type PasswordRecord = { password_hash: Buffer | null; password_salt: Buffer | null; password_role: Role | null };
-type Account = { telegramUserId: string; login: string; role: Role; hasPassword: boolean };
+type Account = { telegramUserId: string; displayName: string | null; login: string; role: Role; hasPassword: boolean };
 
 export function configuredAdmins(env: NodeJS.ProcessEnv): Set<string> {
   const single = env.JARVIS_TELEGRAM_ADMIN_ID?.trim();
@@ -102,7 +102,7 @@ export class Accounts {
     return result.rowCount === 1;
   }
 
-  async ensureTelegram(actor: string): Promise<void> {
+  async ensureTelegram(actor: string, displayName: string | null = null): Promise<void> {
     if (!this.allowed.has(actor)) throw new HttpError(403, 'Доступ к Jarvis ограничен.');
     await this.transaction(async client => {
       const changed = await client.query(
@@ -110,6 +110,10 @@ export class Accounts {
         'role=EXCLUDED.role,password_hash=NULL,password_salt=NULL,password_role=NULL WHERE jarvis_accounts.role<>EXCLUDED.role',
         [actor, this.role(actor)]);
       if (changed.rowCount) await client.query('DELETE FROM jarvis_web_sessions WHERE actor=$1', [actor]);
+      if (displayName !== null) {
+        await client.query('UPDATE jarvis_accounts SET display_name=$2 WHERE actor=$1 AND display_name IS DISTINCT FROM $2',
+          [actor, displayName]);
+      }
     });
   }
 
@@ -157,11 +161,11 @@ export class Accounts {
   }
 
   async list(): Promise<Account[]> {
-    const { rows } = await this.pool.query<{actor: string; role: Role; password_role: Role | null}>(
-      'SELECT actor,role,password_role FROM jarvis_accounts WHERE actor=ANY($1::text[]) ORDER BY length(actor), actor',
+    const { rows } = await this.pool.query<{actor: string; role: Role; password_role: Role | null; display_name: string | null}>(
+      'SELECT actor,role,password_role,display_name FROM jarvis_accounts WHERE actor=ANY($1::text[]) ORDER BY length(actor), actor',
       [[...this.allowed]]);
-    return rows.map(({actor, role, password_role}) => ({
-      telegramUserId: actor, login: actor, role, hasPassword: password_role === role,
+    return rows.map(({actor, role, password_role, display_name}) => ({
+      telegramUserId: actor, displayName: display_name, login: actor, role, hasPassword: password_role === role,
     }));
   }
 

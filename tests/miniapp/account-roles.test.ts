@@ -22,7 +22,7 @@ test('Изменение роли и повторное добавление в 
   const admin = new Accounts(pool, allowed, new Set([actor]));
   const member = new Accounts(pool, allowed, new Set());
   await admin.ensureTelegram(actor);
-  assert.deepEqual(await admin.list(), [{ telegramUserId: actor, login: actor, role: 'admin', hasPassword: false }]);
+  assert.deepEqual(await admin.list(), [{ telegramUserId: actor, login: actor, displayName: null, role: 'admin', hasPassword: false }]);
 
   const creations = await Promise.allSettled([admin.bootstrap(actor), admin.bootstrap(actor)]);
   const created = creations.filter(result => result.status === 'fulfilled');
@@ -34,12 +34,17 @@ test('Изменение роли и повторное добавление в 
   await assert.rejects(admin.webActor(otherSession), {status: 401});
   assert.equal(await admin.webActor(original), actor);
 
+  await admin.ensureTelegram(actor, 'Имя Фамилия');
+  await admin.ensureTelegram(actor, 'Обновлённое имя');
+  await admin.ensureTelegram(actor);
+  assert.equal((await admin.list())[0]?.displayName, 'Обновлённое имя');
+  assert.equal(await admin.webActor(original), actor);
   await member.synchronizeRoles();
   await admin.synchronizeRoles();
   await assert.rejects(admin.webActor(original), {status: 401});
   await assert.rejects(admin.passwordLogin(actor, password), {status: 401});
   await member.ensureTelegram(actor);
-  assert.deepEqual(await member.list(), [{ telegramUserId: actor, login: actor, role: 'user', hasPassword: false }]);
+  assert.deepEqual(await member.list(), [{ telegramUserId: actor, login: actor, displayName: 'Обновлённое имя', role: 'user', hasPassword: false }]);
   await member.setPassword(actor, 'temporary member password');
   const memberSession = await member.passwordLogin(actor, 'temporary member password');
   await new Accounts(pool, new Set(), new Set()).synchronizeRoles();

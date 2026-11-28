@@ -130,8 +130,9 @@ test('сайт и Telegram используют общий Telegram ID, личн
   const accounts=new Accounts(pool,new Set(['42','43']),admins);
   const password=await accounts.bootstrap('42');
   await assert.rejects(accounts.bootstrap('42'),{status:409});
+  const commit='0123456789abcdef0123456789abcdef01234567';
   const server=miniAppServer(runner,telegramAuth('1000:fixture','42,43'),accounts,async()=>{},
-    ()=>({enabled:true,canSend:true}),new WorkflowEditor(pool),admins,new QueueJobs(pool,false));
+    ()=>({enabled:true,canSend:true}),new WorkflowEditor(pool),admins,new QueueJobs(pool,false),'',undefined,commit);
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   t.after(()=>new Promise<void>(done=>server.close(()=>done())));
@@ -173,9 +174,16 @@ test('сайт и Telegram используют общий Telegram ID, личн
     headers:{...sessionHeader,origin:url,'content-type':'text/plain'},body:'{}'})).status,415);
   assert.equal(await statusInBrowser(owner,'/api/me'),200);
   await owner.getByRole('button',{name:'Проверить связь'}).waitFor();
+  await owner.getByText(commit.slice(0,12),{exact:true}).waitFor();
   await owner.getByRole('button',{name:'Редактор workflow'}).waitFor();
   await owner.getByRole('button',{name:'Пользователи'}).click();
   const row=owner.getByRole('listitem').filter({hasText:'43'});
+  await row.getByRole('heading',{name:'Иван'}).waitFor();
+  await owner.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:url});
+  await owner.bringToFront();
+  await row.getByRole('button',{name:'Скопировать логин'}).click();
+  await row.getByText('Логин скопирован').waitFor();
+  assert.equal(await owner.evaluate(()=>navigator.clipboard.readText()),'43');
   const firstPassword='Fixture-member-password1';
   const nextPassword='Fixture-member-password2';
   async function setMemberPassword(value:string) {

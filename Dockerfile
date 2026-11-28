@@ -7,6 +7,7 @@ COPY src ./src
 COPY examples ./examples
 COPY web ./web
 COPY jarvis-robot-640x360.jpg ./
+RUN --mount=type=bind,target=/checkout cd /checkout && sh scripts/image-revision.sh > /app/REVISION
 USER node
 EXPOSE 8080
 CMD ["node","src/serve.ts"]

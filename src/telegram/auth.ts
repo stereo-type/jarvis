@@ -41,8 +41,12 @@ export function telegramAuth(botToken: string, whitelist: string, now = () => Ma
       let user;
       try { user = JSON.parse(fields.get('user') ?? 'null'); } catch { unauthorized(); }
       if (!Number.isSafeInteger(user?.id) || user.id <= 0) unauthorized();
-      const payload = authorize(String(user.id)) + '.' + (time+3600);
-      return payload + '.' + sign(payload).toString('base64url');
+      const actor = authorize(String(user.id));
+      const displayName = [user.first_name, user.last_name]
+        .filter((part): part is string => typeof part === 'string')
+        .map(part => part.trim()).filter(Boolean).join(' ') || null;
+      const payload = actor + '.' + (time+3600);
+      return { actor, displayName, token: payload + '.' + sign(payload).toString('base64url') };
     },
     actor(header: string | undefined) {
       const match = /^Bearer ([1-9][0-9]*)\.(\d+)\.([a-zA-Z0-9_-]{43})$/.exec(header ?? '');

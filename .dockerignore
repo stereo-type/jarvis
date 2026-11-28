@@ -13,3 +13,12 @@
 !web/
 !web/**
 !jarvis-robot-640x360.jpg
+!scripts/image-revision.sh
+!.git/
+.git/**
+!.git/HEAD
+!.git/packed-refs
+!.git/refs/
+.git/refs/**
+!.git/refs/heads/
+!.git/refs/heads/**

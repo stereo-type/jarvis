@@ -52,7 +52,7 @@ function WorkflowForm({run, busy, enabled, submit}) {
     <button className="primary" disabled=${busy || !enabled || !valid}>${cinema?'Найти раздачи':'Продолжить'}</button></form></section>`;
 }
 
-function ConnectionCheck({api}) {
+function ConnectionCheck({api,buildCommit}) {
   const [id,setId]=useState(null);
   const [report,setReport]=useState(null);
   const [starting,setStarting]=useState(false);
@@ -88,12 +88,13 @@ function ConnectionCheck({api}) {
   const active=starting || (id && (!report || (!report.expired && [report.app,report.worker].some(s=>['running','queued'].includes(s)))));
   const lines=report?.events.map(e=>new Date(e.at).toLocaleTimeString('ru-RU')+'  '+e.side+' · '+e.message)??[];
   return h`<section className="connection"><button className="secondary" onClick=${start} disabled=${active}>${active?'Проверяем связь…':report?'Проверить связь ещё раз':'Проверить связь'}</button>
+    <p className="build-commit">Коммит Jarvis · ${buildCommit ? h`<code title=${buildCommit}>${buildCommit.slice(0,12)}</code>` : 'не указан в сборке'}</p>
     ${(starting||id) && h`<div className="panel"><h2>Диагностика связи</h2>
       <p role="status">${report?'app · '+status(report.app)+' / worker · '+status(report.worker):'Запрашиваем свежую проверку у Jarvis…'}</p>
       ${report && h`<p>Начало в ${new Date(report.started).toLocaleTimeString('ru-RU')}. Маршруты видны до шлюза контейнера. VPN и правила маршрутизации хоста могут находиться за ним.</p>`}
       <ol className="probe-log" role="log">${lines.map((line,i)=>h`<li key=${i}>${line}</li>`)}</ol>
       ${lines.length>0 && navigator.clipboard && h`<button className="secondary" onClick=${async()=>{
-        try{await navigator.clipboard.writeText(['Проверка '+id,...lines].join('\n'));setCopied(true);}
+        try{await navigator.clipboard.writeText(['Проверка '+id,'Коммит Jarvis · '+(buildCommit || 'не указан в сборке'),...lines].join('\n'));setCopied(true);}
         catch{setError('Доступ к буферу закрыт. Текст журнала можно выделить вручную.');}
       }}>${copied?'Скопировано':'Скопировать журнал'}</button>`}</div>`}
       ${error && h`<p role="alert">${error}</p>`}</section>`;
@@ -202,7 +203,7 @@ function App({profile, api, logout}) {
   const open = id => doAction(async()=>{setRun(await api(id?'runs/'+id:'runs',id?undefined:{}));setJournal(null);});
   const act = (event,data={}) => doAction(async()=>setRun(await api('runs/'+run.id+'/actions',{step:run.step,event,data})));
   const button = (text,fn,secondary=false)=>h`<button disabled=${busy} className=${secondary?'secondary':'primary'} onClick=${fn}>${text}</button>`;
-  const check=admin && h`<${ConnectionCheck} api=${api}/>`;
+  const check=admin && h`<${ConnectionCheck} api=${api} buildCommit=${profile.buildCommit}/>`;
   let content;
   if(admin && editing) content=h`<${WorkflowEditor} api=${api} leave=${()=>navigate('home')} telegram=${tg?.initData?tg:null}/>`;
   else if(admin && page==='users') content=h`<${UserDirectory} api=${api}/>`;

@@ -8,7 +8,8 @@ test('Telegram: подпись, срок, whitelist и срок сессии', (
   const auth=telegramAuth(bot,'42',()=>now);
   const denied=(status:number)=>(e:unknown)=>e instanceof HttpError && e.status===status;
   const signed=launchData(42,now);
-  const token=auth.login(signed);
+  const {token,displayName}=auth.login(signed);
+  assert.equal(displayName,'Иван');
   assert.equal(auth.actor('Bearer '+token),'42');
   assert.throws(()=>auth.login(launchData(43,now)),denied(403));
   assert.throws(()=>auth.login(launchData(42,now-301)),denied(401));

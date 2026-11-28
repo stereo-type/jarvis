@@ -163,7 +163,26 @@ function UserRow({ user, api }) {
     } catch (cause) { setError(cause.message); }
     finally { setBusy(false); }
   }
-  return h`<li className="panel account-row"><h2>${user.login}</h2>
+  const loginText = useRef(null);
+  const [copyMessage, setCopyMessage] = useState('');
+  async function copyLogin() {
+    try {
+      await navigator.clipboard.writeText(user.login);
+      setCopyMessage('Логин скопирован');
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(loginText.current);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setCopyMessage('Скопируйте выделенный логин вручную.');
+    }
+  }
+  return h`<li className="panel account-row">
+    ${user.displayName && h`<h2><bdi>${user.displayName}</bdi></h2>`}
+    <div className="account-login"><span>Telegram ID · <code ref=${loginText}>${user.login}</code></span>
+      <button className="secondary" type="button" onClick=${copyLogin}>Скопировать логин</button></div>
+    ${copyMessage && h`<p role="status">${copyMessage}</p>`}
     <p>${user.role === 'admin' ? 'Администратор' : 'Пользователь'} · ${hasPassword ? 'Пароль задан' : 'Пароль не задан'}</p>
     ${user.role === 'user' && h`<form onSubmit=${save}>
       <label>Новый пароль<input name="password" type="password" autoComplete="new-password" minLength="12" maxLength="128" required /></label>
