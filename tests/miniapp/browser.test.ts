@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Pool } from 'pg';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { browserAccess } from '../../src/telegram/web-access.ts';
+import { miniAppServer } from '../../src/telegram/server.ts';
+import { telegramAuth } from '../../src/telegram/auth.ts';
+import { Runner } from '../../src/runner/engine.ts';
+import { WorkflowEditor } from '../../src/editor.ts';
+import { QueueJobs } from '../../src/n8n/jobs.ts';
 import { chromium } from 'playwright-core';
 import { launchData } from './init-data.ts';
 
@@ -86,6 +95,48 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   const [run]=await (await call('/api/runs',mine)).json();
   assert.deepEqual(await (await call('/api/runs',other)).json(),[]);
   assert.equal((await call('/api/runs/'+run.id,other)).status,404);
+  assert.equal((await call('/api/runs/'+run.id+'/history',other)).status,404);
+  assert.equal((await call('/api/runs/'+run.id+'/history',mine)).status,200);
   assert.equal((await fetch(app+'/api/runs/'+run.id+'/actions',{method:'POST',headers:{authorization:'Bearer '+other,'content-type':'application/json'},
     body:JSON.stringify({step:'choose',event:'select',data:{value:'rutor:1'}})})).status,404);
+});
+
+test('веб-владелец и Telegram-владелец видят одну историю, участник остаётся под своим ID',async t=>{
+  const pool=new Pool({connectionString:process.env.DATABASE_URL});
+  const runner=new Runner(pool);
+  const ownerIp='203.0.113.115';
+  const env={JARVIS_PUBLIC_URL:'',JARVIS_WEB_ADMIN_IP:ownerIp,JARVIS_TRUSTED_PROXY_IPS:'127.0.0.1',
+    JARVIS_ADMIN_USER_IDS:'42',JARVIS_ALLOWED_USER_IDS:'42,43'};
+  const server=miniAppServer(runner,telegramAuth('1000:fixture','42,43'),async()=>{},()=>({enabled:true,canSend:true}),
+    new WorkflowEditor(pool),new Set(['42']),new QueueJobs(pool,false),'',undefined,req=>browserAccess(env)(req));
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{await new Promise<void>(done=>server.close(()=>done()));await pool.end();});
+  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+  env.JARVIS_PUBLIC_URL=url;
+  const owner=await runner.start('cinema.search-and-download','42');
+  await runner.submitCinemaQuery(owner,'42',{query:'Персональный поиск'});
+  const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({extraHTTPHeaders:{'x-forwarded-for':ownerIp}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.abort());
+  await page.goto(url);
+  await page.getByRole('button',{name:/Персональный поиск/}).waitFor();
+  await page.getByRole('button',{name:/Редактор workflow/}).click();
+  await page.getByRole('button',{name:/На главную/}).waitFor();
+
+  await page.setExtraHTTPHeaders({'x-forwarded-for':'198.51.100.9'});
+  const status=await page.evaluate(async()=>(await fetch('/api/runs',{headers:{authorization:'Jarvis-Web'}})).status);
+  assert.equal(status,401);
+  await page.reload();
+  await page.getByText('Откройте приложение из Telegram.').waitFor();
+  await page.getByText(/IP для проверки доступа · 198.51.100.9/).waitFor();
+
+  await page.setExtraHTTPHeaders({'x-forwarded-for':ownerIp});
+  await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.fulfill({contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(launchData(43))+',ready(){},expand(){},onEvent(){},offEvent(){}}}'}));
+  await page.reload();
+  await page.getByRole('button',{name:'Найти фильм'}).waitFor();
+  await page.getByText('Здесь появятся ваши поиски и квитанции.').waitFor();
+  assert.equal(await page.getByRole('button',{name:/Редактор workflow|Персональный поиск/}).count(),0);
 });

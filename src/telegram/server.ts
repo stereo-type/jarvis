@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { InvalidAction, Runner, RunNotFound } from '../runner/engine.ts';
+import { browserAccess } from './web-access.ts';
 import { HttpError, telegramAuth } from './auth.ts';
 import type { WorkflowEditor } from '../editor.ts';
 import type { QueueJobs } from '../n8n/jobs.ts';
@@ -37,13 +38,13 @@ function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data));
 }
 
-export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe) {
+export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe, browser=browserAccess(process.env)) {
   const action = z.object({ step:z.string().max(100), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
   return createServer(async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options','nosniff');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src https://web.telegram.org https://telegram.org");
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src https://web.telegram.org https://telegram.org; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://telegram.org https://t.me");
     try {
       const path = req.url?.split('?')[0] ?? '';
       const asset = assets.get(path);
@@ -59,12 +60,14 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         if(!await probe?.receive(update))await runner.cinema.receive(update);
         return json(res,200,{ok:true});
       }
+      if (path==='/api/web-access' && req.method==='GET') return json(res,200,browser(req).info);
       if (path === '/api/session' && req.method === 'POST') {
         const {initData} = z.object({initData:z.string()}).strict().parse(await body(req));
         return json(res,200,{token:auth.login(initData)});
       }
       if (!path.startsWith('/api/')) throw new HttpError(404,'Страница не найдена');
-      const actor = auth.actor(req.headers.authorization);
+      const actor=req.headers.authorization==='Jarvis-Web'?browser(req).actor:auth.actor(req.headers.authorization);
+      if (!actor) throw new HttpError(401,'Откройте приложение из Telegram.');
       if(probe && path==='/api/cinema/ping' && req.method==='POST') {
         z.object({}).strict().parse(await body(req));
         const id=await probe.start(actor);

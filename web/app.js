@@ -101,6 +101,7 @@ function ConnectionCheck({api}) {
 
 function App() {
   const [token,setToken] = useState('');
+  const [webAccess,setWebAccess] = useState(null);
   const [authError,setAuthError] = useState('');
   const [error,setError] = useState('');
   const [run,setRun] = useState(null);
@@ -116,7 +117,7 @@ function App() {
   const lock = useRef(false);
 
   async function api(path, data) {
-    const headers = token ? {Authorization:'Bearer '+token} : {};
+    const headers = token ? {Authorization:token==='Jarvis-Web'?token:'Bearer '+token} : {};
     const init = {headers};
     if (data !== undefined) {
       headers['Content-Type']='application/json';
@@ -137,7 +138,13 @@ function App() {
     tg?.ready(); tg?.expand();
     const theme = () => { document.documentElement.dataset.theme=tg?.colorScheme ?? 'dark'; };
     theme(); tg?.onEvent('themeChanged',theme);
-    if (!tg?.initData) setAuthError('Откройте приложение из Telegram.');
+    if (!tg?.initData) {
+      api('web-access').then(info=>{
+        setWebAccess(info);
+        if (info.canEnter) setToken('Jarvis-Web');
+        else setAuthError('Откройте приложение из Telegram.');
+      }).catch(e=>setAuthError(e.message));
+    }
     else {
       const launchHash = new URLSearchParams(tg.initData).get('hash');
       let cached;
@@ -246,9 +253,14 @@ function App() {
   const act = (event,data={}) => doAction(async()=>setRun(await api('runs/'+run.id+'/actions',{step:run.step,event,data})));
   const button = (text,fn,secondary=false)=>h`<button disabled=${busy} className=${secondary?'secondary':'primary'} onClick=${fn}>${text}</button>`;
   const check=h`<${ConnectionCheck} api=${api}/>`;
+  const connection=webAccess && h`<details className="web-connection"><summary>IP для проверки доступа · ${webAccess.clientIp??'не определён'}</summary>
+    <p>Адрес соединения с Jarvis · ${webAccess.peerIp??'не определён'}</p>
+    ${webAccess.forwarded.length>0 && h`<p>X-Forwarded-For от прокси · ${webAccess.forwarded.join(' → ')}</p>`}
+    ${webAccess.realIp && h`<p>X-Real-IP от прокси · ${webAccess.realIp}</p>`}
+    <p>${webAccess.trustedProxy?'Jarvis проверяет IP по цепочке доверенных прокси.':'Для доступа Jarvis использует адрес соединения.'}</p></details>`;
   let content;
   if(authError) content=h`<section className="panel"><h1>Доступ к Jarvis</h1><p role="alert">${authError}</p><a className="primary" href=${launch}>Открыть в Telegram</a></section>`;
-  else if(!token) content=h`<p role="status">Подключаемся к Telegram…</p>`;
+  else if(!token) content=h`<p role="status">Проверяем доступ…</p>`;
   else if(editing) content=h`<${WorkflowEditor} api=${api} leave=${()=>setEditing(false)} telegram=${tg}/>`;
   else if(!run) content=h`<section className="feature">
       <div className="feature-copy"><h1>Кино</h1><p>${!cinema?'Проверяем доступность поиска…':cinema.canSend?'Найти фильм и передать раздачу в uTorrent.':cinemaEnabled?'Поиск раздач по названию фильма.':'Поиск недоступен.'}</p>
@@ -285,6 +297,7 @@ function App() {
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
     ${run && button('На главную',home,true)}</header>${content}
     ${token && !authError && !editing && run && check}
+    ${!editing && !run && connection}
     ${error && !authError && h`<p className="error" role="alert">${error}</p>`}</main>`;
 }
 ReactDOM.createRoot(document.getElementById('root')).render(h`<${App}/>`);
