@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { readCatalogFiles } from '../config/catalog.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { normalizeStoredConnection, readCatalogFiles } from '../config/catalog.ts';
 import { readJson } from '../config/schema.ts';
 import type { WorkflowNode } from '../config/workflow.ts';
 import { compileLegacySnapshot, type LegacySnapshot } from '../config/legacy-snapshot.ts';
+import { ConnectionResolver } from '../config/connections.ts';
 import { callService } from './service-call.ts';
 import { CinemaBridge } from '../cinema/bridge.ts';
 
@@ -45,11 +47,13 @@ const joinedRun = `SELECT r.*, d.snapshot, c.command IS NOT NULL AS remote, c.ac
 export class Runner {
   private pool: Pool;
   private env: NodeJS.ProcessEnv;
+  private readonly connections: ConnectionResolver;
   readonly cinema: CinemaBridge;
 
   constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env)) {
     this.pool = pool;
     this.env = env;
+    this.connections = new ConnectionResolver(env);
     this.cinema = cinema;
   }
 
@@ -65,7 +69,13 @@ export class Runner {
       SELECT workflow, CASE WHEN workflow='cinema.search-and-download' THEN revision END FROM saved
       ON CONFLICT DO NOTHING
     ) SELECT revision FROM saved`, [graph.id, graph.revision, snapshot]);
-    if (!saved.rowCount) throw new Error('Ревизия уже опубликована с другим содержимым');
+    if (!saved.rowCount) {
+      const {rows} = await this.pool.query<{snapshot: Snapshot}>(
+        'SELECT snapshot FROM jarvis_definitions WHERE workflow=$1 AND revision=$2',[graph.id,graph.revision]);
+      const previous=rows[0]?.snapshot;
+      const normalized=previous && {...previous,config:normalizeStoredConnection(previous.config)};
+      if (!isDeepStrictEqual(normalized,snapshot)) throw new Error('Ревизия уже опубликована с другим содержимым');
+    }
     return { workflow: graph.id, revision: graph.revision };
   }
 
@@ -283,7 +293,7 @@ export class Runner {
     if (!def.catalog) throw new Error('Контракт операции отсутствует в опубликованной ревизии.');
     const op = def.catalog.operations.get(node.operationId)!;
     const errorPort = (code: string) => node.on['error.' + code] ?? node.on.error!;
-    const local = def.catalog.config.id === 'filmobot' && this.env.JARVIS_CINEMA_TRANSPORT === 'telegram';
+    const local = def.catalog.config.id === 'filmobot' && this.env.APP_CINEMA_TRANSPORT === 'telegram';
     const delivery = local && node.operationId === 'enqueueDownload';
     const search=local && node.operationId === 'searchReleases';
     if (!delivery && !search && (run.attempts > 3 || (!op.idempotent && run.attempts > 1))) {
@@ -297,7 +307,7 @@ export class Runner {
     const config = def.catalog.config;
     const response = delivery ? await this.cinema.deliver(run,args)
       : search ? await this.cinema.search(run,args)
-      : await callService(op, args, run.actor, run.command, request, this.env[config.baseUrlEnv], this.env[config.credential.tokenEnv]);
+      : await callService(op, args, run.actor, run.command, request, this.connections.bearer(config.baseUrlEnv, config.credential.tokenEnv));
     if ('pending' in response) {
       await this.pool.query("UPDATE jarvis_attempts SET finished=now(),outcome='AWAITING_FILMOBOT',detail=$2 WHERE request=$1",[request,response.detail ?? null]);
       await this.pool.query("UPDATE jarvis_runs SET lease=NULL,due=now()+interval '15 seconds' WHERE id=$1 AND lease=$2",[run.id,run.lease]);

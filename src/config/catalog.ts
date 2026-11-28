@@ -2,14 +2,46 @@ import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
 import { id, map, parse, readJson, readShape, resolveComponent, type Shape } from './schema.ts';
 
-const envName = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
-const connection = z.object({
+import { workflowEnvReference } from './connections.ts';
+
+const settingName = z.string().refine(name => workflowEnvReference(name, 'CFG') !== undefined);
+const credentialName = z.string().refine(name => workflowEnvReference(name, 'CRED') !== undefined);
+const connectionShape = z.object({
   schemaVersion: z.literal('jarvis.connection/v1'), id, title: z.string().min(1),
-  apiMajor: z.number().int().positive(), baseUrlEnv: envName,
-  credential: z.object({ type: z.literal('bearer'), tokenEnv: envName }).strict(),
+  apiMajor: z.number().int().positive(), baseUrlEnv: settingName,
+  credential: z.object({ type: z.literal('bearer'), tokenEnv: credentialName }).strict(),
   requiredHeaders: z.array(z.enum(['X-Jarvis-User-Id', 'X-Request-Id'])).default([]),
   contractFile: z.string().min(1), operations: z.array(id).min(1),
 }).strict();
+export function normalizeLegacyConnection(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || !('id' in raw) || raw.id !== 'filmobot') return raw;
+  const config = raw as Record<string, unknown>;
+  const credential = config.credential;
+  return {
+    ...config,
+    baseUrlEnv: config.baseUrlEnv === 'FILMOBOT_BASE_URL' ? 'JARVIS_CFG_FILMOBOT__BASE_URL' : config.baseUrlEnv,
+    credential: credential && typeof credential === 'object' && 'tokenEnv' in credential &&
+      credential.tokenEnv === 'FILMOBOT_SERVICE_TOKEN'
+      ? { ...credential, tokenEnv: 'JARVIS_CRED_FILMOBOT__SERVICE_TOKEN' }
+      : credential,
+  };
+}
+
+export function normalizeStoredConnection(raw: unknown): unknown {
+  const normalized=normalizeLegacyConnection(raw);
+  if (!normalized || typeof normalized!=='object' || !('schemaVersion' in normalized) || normalized.schemaVersion!=='jarvis.connection/v1')
+    return normalized;
+  const config=normalized as Record<string,unknown>;
+  const credential=config.credential;
+  if (!credential || typeof credential!=='object' || !('tokenEnv' in credential)) return normalized;
+  function alias(name: unknown, kind: 'CFG' | 'CRED') {
+    if (typeof name!=='string' || workflowEnvReference(name,kind) || !/^[A-Z_][A-Z0-9_]*$/.test(name)) return name;
+    return 'JARVIS_'+kind+'_LEGACY__X'+Buffer.from(name,'ascii').toString('hex').toUpperCase();
+  }
+  return {...config,baseUrlEnv:alias(config.baseUrlEnv,'CFG'),credential:{...credential,tokenEnv:alias(credential.tokenEnv,'CRED')}};
+}
+
+const connection = z.preprocess(normalizeLegacyConnection, connectionShape);
 const security = z.array(z.record(z.array(z.string())));
 const apiDocument = z.object({
   openapi: z.string().regex(/^3\.1\.\d+$/), info: z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) }),

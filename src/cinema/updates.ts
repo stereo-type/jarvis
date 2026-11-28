@@ -1,3 +1,4 @@
+import { ConnectionResolver } from '../config/connections.ts';
 import { fetchTelegram } from './telegram-fetch.ts';
 import { telegramFailure } from './telegram-error.ts';
 import { networkReason, receiptPath } from './webhook.ts';
@@ -7,10 +8,10 @@ export class TelegramInboxError extends Error {}
 // Telegram retains unacknowledged updates. Only advance the offset after all database handlers succeed.
 export async function pollCinemaUpdates(env:NodeJS.ProcessEnv, signal:AbortSignal,
   receive:(update:unknown)=>Promise<void>, ready:()=>Promise<void>, http:typeof fetch=fetchTelegram) {
-  const token=env.JARVIS_BOT_TOKEN;
-  const peer=env.JARVIS_FILMOBOT_ID;
-  if (!token || !/^[1-9]\d*$/.test(peer??'') || peer===token.split(':')[0])
+  const telegram=new ConnectionResolver(env).telegram();
+  if (!telegram)
     throw new TelegramInboxError('Проверьте токен Jarvis и числовой ID Filmobot.');
+  const {token}=telegram;
 
   async function call(method:string, body:object):Promise<unknown> {
     try {
@@ -20,7 +21,7 @@ export async function pollCinemaUpdates(env:NodeJS.ProcessEnv, signal:AbortSigna
       });
       const data=await response.json();
       if (!response.ok || data?.ok!==true)
-        throw new TelegramInboxError(telegramFailure(method,response.status,data,token!));
+        throw new TelegramInboxError(telegramFailure(method,response.status,data,token));
       return data.result;
     } catch (err) {
       if (err instanceof TelegramInboxError || signal.aborted) throw err;
@@ -31,7 +32,7 @@ export async function pollCinemaUpdates(env:NodeJS.ProcessEnv, signal:AbortSigna
   const info=await call('getWebhookInfo',{}) as {url?:unknown}|null;
   if (typeof info?.url!=='string') throw new TelegramInboxError('Некорректный ответ getWebhookInfo');
   if (info.url) {
-    const base=URL.parse(env.JARVIS_PUBLIC_URL??'');
+    const base=URL.parse(env.APP_PUBLIC_URL??'');
     if (base?.protocol!=='https:' || info.url!==new URL(receiptPath,base).href)
       throw new TelegramInboxError('У токена зарегистрирован другой webhook. Проверьте токен Jarvis.');
     if (await call('deleteWebhook',{drop_pending_updates:false})!==true)

@@ -1,3 +1,5 @@
+import { createQueueIO } from './io.ts';
+import { queueOperation, type QueueInput, type QueueOutput } from './ipc.ts';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
 import type { Pool } from 'pg';
@@ -71,21 +73,56 @@ export class QueueJobs {
   }
 }
 
-function runChild(graph:QueueGraph,mode:Mode,signal:AbortSignal):Promise<QueueResult> {
-  return new Promise(resolve=>{
-    if(signal.aborted){resolve(failed('Запуск остановлен.'));return;}
-    const child=fork(new URL('./process.ts',import.meta.url),[],{execArgv:['--max-old-space-size=160'],stdio:['ignore','ignore','ignore','ipc'],env:mode==='test'?{}:process.env});
-    let result:QueueResult|undefined;
-    const abort=()=>{result=failed('Выполнение прервано. Сверьте результат внешних операций.');child.kill('SIGKILL');};
-    const timeout=setTimeout(abort,mode==='test'?30000:30*60000);
-    signal.addEventListener('abort',abort,{once:true});
-    child.on('message',(message:QueueResult)=>{if(!result && ['done','failed'].includes(message.status))result=message;});
-    function finish(){
-      clearTimeout(timeout);signal.removeEventListener('abort',abort);
-      resolve(result??failed('Процесс исполнения остановлен. Сверьте результат внешних операций.'));
+function runChild(graph: QueueGraph, mode: Mode, signal: AbortSignal): Promise<QueueResult> {
+  if (signal.aborted) return Promise.resolve(failed('Запуск остановлен.'));
+  const connectionStop = new AbortController();
+  let connections: ReturnType<typeof createQueueIO>;
+  try {
+    connections = createQueueIO(mode, process.env, connectionStop.signal);
+  } catch {
+    return Promise.resolve(failed('Не удалось подготовить подключения.'));
+  }
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  return new Promise(resolve => {
+    const child = fork(new URL('./process.ts', import.meta.url), [], {
+      execArgv: ['--max-old-space-size=160'],
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      serialization: 'advanced',
+      env: {},
+    });
+    let result: QueueResult | undefined;
+
+    function abort() {
+      connectionStop.abort();
+      result = failed('Выполнение прервано. Сверьте результат внешних операций.');
+      child.kill('SIGKILL');
     }
-    child.once('error',finish);
-    child.once('exit',finish);
-    child.send({graph,mode},err=>{if(err)abort();});
+    function send(message: QueueInput) {
+      if (!child.connected || connectionStop.signal.aborted) return;
+      child.send(message, error => { if (error && child.connected) abort(); });
+    }
+
+    const timeout = setTimeout(abort, mode === 'test' ? 30_000 : 30 * 60_000);
+    signal.addEventListener('abort', abort, { once: true });
+    child.on('message', (message: QueueOutput) => {
+      if (result || connectionStop.signal.aborted) return;
+      if (message.type === 'result') result = message.result;
+      else if (message.type === 'io') {
+        void queueOperation(connections.io, nodes, message.call).then(
+          data => send({ type: 'reply', id: message.id, data }),
+          () => send({ type: 'reply', id: message.id, failed: true }),
+        );
+      }
+    });
+    function finish() {
+      connectionStop.abort();
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      resolve(result ?? failed('Процесс исполнения остановлен. Сверьте результат внешних операций.'));
+    }
+    child.once('error', finish);
+    child.once('exit', finish);
+    if (signal.aborted) abort();
+    else send({ type: 'start', graph, settings: connections.env });
   });
 }

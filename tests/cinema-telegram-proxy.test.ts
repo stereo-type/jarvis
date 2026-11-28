@@ -28,7 +28,7 @@ test('Telegram использует прокси контейнера и соб�
   assert.equal(await (await fetchTelegram(local)).text(),'direct');
   const lines:string[]=[];
   process.env.https_proxy=local.replace('://','://user:private-key@');
-  assert.equal(await traceTelegram('worker',{...process.env,JARVIS_BOT_TOKEN:'1000:fixture'},s=>lines.push(s)),false);
+  assert.equal(await traceTelegram('worker',{...process.env,JARVIS_CRED_TELEGRAM__BOT_TOKEN:'1000:fixture'},s=>lines.push(s)),false);
   const report=lines.join('\n');
   assert.match(report,/Настроен прокси http:\/\/127/);
   assert.match(report,/Контрольный TCP/);

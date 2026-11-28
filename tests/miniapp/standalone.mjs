@@ -11,7 +11,7 @@ assert.equal(robot.headers.get('content-type'), 'image/jpeg');
 assert.equal(Buffer.from(await robot.arrayBuffer()).subarray(0, 3).toString('hex'), 'ffd8ff');
 const entries = new URLSearchParams({ auth_date: String(Math.floor(Date.now()/1000)), user: '{"id":42}' });
 const check = [...entries].map(([k,v])=>k+'='+v).join('\n');
-const key = createHmac('sha256','WebAppData').update(process.env.JARVIS_BOT_TOKEN).digest();
+const key = createHmac('sha256','WebAppData').update(process.env.APP_TELEGRAM_BOT_TOKEN).digest();
 entries.set('hash',createHmac('sha256',key).update(check).digest('hex'));
 const session=await fetch(origin+'/api/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({initData:entries.toString()})});
 assert.equal(session.status,200);

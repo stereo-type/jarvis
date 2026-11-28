@@ -8,13 +8,13 @@
 # telegram.thread_id). Чтение — внутри devin-devin-1, там живут
 # MYSQL_* env и библиотека cryptography (ключ — kv secret_key).
 #
-# Переопределения: JARVIS_CHECK_USER (default slava),
-# JARVIS_CHECK_CTN (default jarvis-app-1).
+# Переопределения: APP_CHECK_USER (default slava),
+# APP_CHECK_CTN (default jarvis-app-1).
 set -euo pipefail
 
-W_USER=${JARVIS_CHECK_USER:-slava}
-APP_CTN=${JARVIS_CHECK_CTN:-jarvis-app-1}
-DEVIN_CTN=${JARVIS_CHECK_DEVIN:-devin-devin-1}
+W_USER=${APP_CHECK_USER:-slava}
+APP_CTN=${APP_CHECK_CTN:-jarvis-app-1}
+DEVIN_CTN=${APP_CHECK_DEVIN:-devin-devin-1}
 
 CREDS=$(docker exec -i "$DEVIN_CTN" python3 - "$W_USER" <<'PYEOF'
 import json, os, sys, pymysql

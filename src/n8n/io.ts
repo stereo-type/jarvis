@@ -1,3 +1,4 @@
+import { ConnectionResolver, workflowEnvReference } from '../config/connections.ts';
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -89,10 +90,12 @@ async function responseBody(service: string, response: Response, limit: number):
   }
 }
 
-async function requestJson(service: string, url: string, init: RequestInit, timeout = 30_000): Promise<QueueRow> {
+async function requestJson(service: string, url: string, init: RequestInit, stop: AbortSignal | undefined, timeout = 30_000): Promise<QueueRow> {
   let response: Response;
   try {
-    const signal = AbortSignal.timeout(timeout);
+    const deadline = AbortSignal.timeout(timeout);
+    const signal = stop ? AbortSignal.any([deadline, stop]) : deadline;
+    signal.throwIfAborted();
     response = service === "coder" ? await postToCoder(url, init.body, signal) : await fetch(url, { ...init, redirect: "error", signal });
   } catch {
     throw new Error(`${service} request failed or timed out`);
@@ -151,7 +154,7 @@ function column(index: number): string {
   return letters;
 }
 
-function sheetsIO(configured: string, getCredential: ReturnType<typeof credentialResolver>): Pick<QueueIO, "readSheet" | "updateSheet"> {
+function sheetsIO(configured: string, getCredential: ReturnType<typeof credentialResolver>, signal?: AbortSignal): Pick<QueueIO, "readSheet" | "updateSheet"> {
   const access = new Map<QueueRow, { value: string; expires: number }>();
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(configured)}/values`;
   async function headers(node: QueueNode) {
@@ -163,7 +166,7 @@ function sheetsIO(configured: string, getCredential: ReturnType<typeof credentia
         grant_type: "refresh_token", refresh_token: string(tokenData.refresh_token, "Google refresh token"),
         client_id: string(data.clientId, "Google client ID"), client_secret: string(data.clientSecret, "Google client secret"),
       });
-      const token = await requestJson("Google OAuth", "https://oauth2.googleapis.com/token", { method: "POST", body });
+      const token = await requestJson("Google OAuth", "https://oauth2.googleapis.com/token", { method: "POST", body }, signal);
       cached = { value: string(token.access_token, "Google access token"), expires: Date.now() + 1000 * Number(token.expires_in || 3600) };
       access.set(data, cached);
     }
@@ -171,7 +174,7 @@ function sheetsIO(configured: string, getCredential: ReturnType<typeof credentia
   }
   async function table(node: QueueNode, doc: string, sheet: string) {
     checkSheet(doc, sheet, configured);
-    const response = await requestJson("Google Sheets", base + "/" + encodeURIComponent(`'${sheet}'`), { headers: await headers(node) });
+    const response = await requestJson("Google Sheets", base + "/" + encodeURIComponent(`'${sheet}'`), { headers: await headers(node) }, signal);
     const values: unknown = response.values ?? [];
     if (!Array.isArray(values) || !values.every(Array.isArray)) throw new Error("Invalid Google Sheets values");
     const names: string[] = (values[0] ?? []).map(String);
@@ -197,7 +200,7 @@ function sheetsIO(configured: string, getCredential: ReturnType<typeof credentia
       });
       if (data.length) await requestJson("Google Sheets", base + ":batchUpdate", {
         method: "POST", headers: await headers(node), body: JSON.stringify({ valueInputOption: "RAW", data }),
-      });
+      }, signal);
       return { ...row };
     },
   };
@@ -207,26 +210,32 @@ export function createSheetReader(configured: string, getCredential: ReturnType<
   return sheetsIO(configured, getCredential).readSheet;
 }
 
-function createLive(settings: NodeJS.ProcessEnv): Connections {
-  if (settings.JARVIS_N8N_LIVE_ENABLED !== "true") throw new Error("Live queue execution is disabled");
-  const configured = string(settings.GOOGLE_SHEET_ID, "GOOGLE_SHEET_ID");
-  const chatId = string(settings.ADMIN_CHAT_ID, "ADMIN_CHAT_ID");
-  const getCredential = credentialResolver(readCredentialExport(string(settings.JARVIS_N8N_CREDENTIALS_FILE, "JARVIS_N8N_CREDENTIALS_FILE")));
-  const coder = origin(string(settings.JARVIS_N8N_CODER_ORIGIN, "JARVIS_N8N_CODER_ORIGIN"));
-  const manager = origin(string(settings.JARVIS_N8N_MANAGER_ORIGIN, "JARVIS_N8N_MANAGER_ORIGIN"));
-  const gitOrigins = new Set(["https://github.com", "https://gitlab.com", ...(settings.JARVIS_N8N_GIT_ORIGINS || "").split(",").filter(Boolean).map(origin)]);
-  const env: Record<string, string> = Object.fromEntries(publicKeys.flatMap(key => settings[key] ? [[key, settings[key]!]] : []));
-  const secrets = new Map<string, string>();
-  const names = new Set(["GITHUB_TOKEN", ...(settings.JARVIS_N8N_PROJECT_TOKEN_NAMES || "").split(",").map(name => name.trim()).filter(Boolean)]);
+function createLive(settings: NodeJS.ProcessEnv, signal?: AbortSignal): Connections {
+  if (settings.APP_N8N_LIVE_ENABLED !== "true") throw new Error("Live queue execution is disabled");
+  const resolver = new ConnectionResolver(settings);
+  const env: Record<string, string> = {};
+  for (const key of publicKeys) {
+    const value = resolver.setting('JARVIS_CFG_N8N__' + key);
+    if (value !== undefined) env[key] = value;
+  }
+  const configured = string(env.GOOGLE_SHEET_ID, "GOOGLE_SHEET_ID");
+  const chatId = string(env.ADMIN_CHAT_ID, "ADMIN_CHAT_ID");
+  const getCredential = credentialResolver(readCredentialExport(string(settings.APP_N8N_CREDENTIALS_FILE, "APP_N8N_CREDENTIALS_FILE")));
+  const coder = origin(string(settings.APP_N8N_CODER_ORIGIN, "APP_N8N_CODER_ORIGIN"));
+  const manager = origin(string(settings.APP_N8N_MANAGER_ORIGIN, "APP_N8N_MANAGER_ORIGIN"));
+  const gitOrigins = new Set(["https://github.com", "https://gitlab.com", ...(settings.APP_N8N_GIT_ORIGINS || "").split(",").filter(Boolean).map(origin)]);
+  const credentialSlots = new Map<string, string>();
+  const names = new Set(["GITHUB_TOKEN", ...(settings.APP_N8N_PROJECT_TOKEN_NAMES || "").split(",").map(name => name.trim()).filter(Boolean)]);
   for (const name of names) {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(name) || publicKeys.includes(name)) throw new Error("Invalid project token environment name");
+    const slot = 'JARVIS_CRED_N8N__' + name;
+    if (!workflowEnvReference(slot, 'CRED') || publicKeys.includes(name)) throw new Error("Invalid project token environment name");
     const reference = "credential-" + randomUUID();
-    const secret = string(settings[name], name);
+    string(resolver.credential(slot), slot);
     env[name] = reference;
-    secrets.set(reference, secret);
+    credentialSlots.set(reference, slot);
   }
   return { env, io: {
-    ...sheetsIO(configured, getCredential),
+    ...sheetsIO(configured, getCredential, signal),
     async http(node, method, raw, body) {
       const { service, url } = route(method, raw, coder, manager);
       const timeout = Number(object(node.parameters.options || {}).timeout ?? 30_000);
@@ -235,7 +244,8 @@ function createLive(settings: NodeJS.ProcessEnv): Connections {
       let secret: string | undefined;
       if (service === "coder") {
         const input = object(body);
-        secret = secrets.get(string(input.token, "coder token reference"));
+        const slot = credentialSlots.get(string(input.token, "coder token reference"));
+        secret = slot && resolver.credential(slot);
         if (!secret) throw new Error("Unknown coder token reference");
         if ((input.platform !== "github" && input.platform !== "gitlab")
           || (input.baseUrl !== undefined && input.baseUrl !== "" && (typeof input.baseUrl !== "string" || !gitOrigins.has(input.baseUrl.replace(/\/$/, ""))))
@@ -252,7 +262,7 @@ function createLive(settings: NodeJS.ProcessEnv): Connections {
         init.headers = { "Content-Type": "application/json" };
         init.body = JSON.stringify(payload);
       }
-      const result = await requestJson(service, url, init, timeout);
+      const result = await requestJson(service, url, init, signal, timeout);
       if (secret && JSON.stringify(result).includes(secret)) throw new Error("Coder response contains a credential");
       return result;
     },
@@ -263,12 +273,12 @@ function createLive(settings: NodeJS.ProcessEnv): Connections {
       const result = await requestJson("Telegram", `https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chat_id: chat, text, parse_mode: options.parse_mode }),
-      });
+      }, signal);
       return { ok: result.ok === true };
     },
   } };
 }
 
-export function createQueueIO(mode: "test" | "live"): Connections {
-  return mode === "test" ? createTest() : createLive(process.env);
+export function createQueueIO(mode: "test" | "live", settings = process.env, signal?: AbortSignal): Connections {
+  return mode === "test" ? createTest() : createLive(settings, signal);
 }

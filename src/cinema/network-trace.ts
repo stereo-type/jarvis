@@ -1,3 +1,4 @@
+import { ConnectionResolver } from '../config/connections.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
@@ -89,9 +90,9 @@ export async function traceTelegram(side:'app'|'worker',env:NodeJS.ProcessEnv,no
     proxyHost=url.hostname.replace(/^\[|\]$/g,'');
     note('Настроен прокси '+url.protocol+'//'+url.host+' · исключения NO_PROXY '+((env.no_proxy??env.NO_PROXY)?'заданы':'пусты'));
   } else note('HTTP(S)-прокси в контейнере не задан');
+  const token=new ConnectionResolver(env).telegramToken();
+  if (!token) {note('Проверьте токен Telegram в подключении Filmobot');return false;}
   await Promise.all([...new Set([host,proxyHost].filter(Boolean))].map(name=>routes(name,note)));
-  const token=env.JARVIS_BOT_TOKEN;
-  if (!token) {note('Токен Jarvis отсутствует в контейнере');return false;}
 
   // A fresh production-equivalent dispatcher exposes connection setup even when the normal pool is warm.
   const dispatcher=new EnvHttpProxyAgent();
@@ -172,7 +173,7 @@ export async function traceTelegram(side:'app'|'worker',env:NodeJS.ProcessEnv,no
       if(Number.isSafeInteger(data.result?.pending_update_count))note('Telegram · ожидающих доставки обновлений '+data.result.pending_update_count);
       if(!polling && Number.isSafeInteger(data.result?.last_error_date)){
         const date=new Date(data.result.last_error_date*1000);
-        const reason=telegramDescription(data.result.last_error_message,token,env.JARVIS_CINEMA_WEBHOOK_SECRET??'');
+        const reason=telegramDescription(data.result.last_error_message,token,env.APP_CINEMA_WEBHOOK_SECRET??'');
         if (Number.isFinite(date.getTime()))note('Последняя ошибка доставки Telegram → Jarvis · '+date.toISOString()+(reason?' · '+reason:''));
       }
       return polling;

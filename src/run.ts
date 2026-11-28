@@ -25,12 +25,12 @@ async function main(args: string[]) {
       case 'worker': {
         let stopping = false;
         let lastHeartbeat = 0;
-        const heartbeat = process.env.JARVIS_HEARTBEAT_FILE;
+        const heartbeat = process.env.APP_HEARTBEAT_FILE;
         const controller=new AbortController();
         const stop = () => { stopping = true; controller.abort(); };
         process.once('SIGTERM', stop);
         process.once('SIGINT', stop);
-        const jobs=new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true');
+        const jobs=new QueueJobs(pool,process.env.APP_N8N_LIVE_ENABLED==='true');
         const probe=new CinemaProbe(pool);
         const probeLoop=(async()=>{
           while(!stopping) {

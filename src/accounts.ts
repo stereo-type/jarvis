@@ -8,10 +8,10 @@ type PasswordRecord = { password_hash: Buffer | null; password_salt: Buffer | nu
 type Account = { telegramUserId: string; displayName: string | null; login: string; role: Role; hasPassword: boolean };
 
 export function configuredAdmins(env: NodeJS.ProcessEnv): Set<string> {
-  const single = env.JARVIS_TELEGRAM_ADMIN_ID?.trim();
-  const ids = single ? [single] : (env.JARVIS_ADMIN_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean);
+  const single = env.APP_TELEGRAM_ADMIN_ID?.trim();
+  const ids = single ? [single] : (env.APP_TELEGRAM_ADMIN_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean);
   if (ids.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
-    throw new Error(single ? 'Некорректный JARVIS_TELEGRAM_ADMIN_ID' : 'Некорректный JARVIS_ADMIN_USER_IDS');
+    throw new Error(single ? 'Некорректный APP_TELEGRAM_ADMIN_ID' : 'Некорректный APP_TELEGRAM_ADMIN_USER_IDS');
   }
   return new Set(ids);
 }

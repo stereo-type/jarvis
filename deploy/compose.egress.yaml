@@ -12,26 +12,26 @@
 #
 # Прокси читает только telegram-fetch (undici EnvHttpProxyAgent) —
 # остальной трафик идёт напрямую. Переопределения через .env:
-#   JARVIS_EGRESS_PROXY   (default http://mihomo:7890, пусто = без прокси)
-#   JARVIS_EGRESS_NETWORK (default mihomo_proxy)
-#   JARVIS_EGRESS_NO_PROXY(default localhost,127.0.0.1,db)
+#   APP_EGRESS_PROXY   (default http://mihomo:7890, пусто = без прокси)
+#   APP_EGRESS_NETWORK (default mihomo_proxy)
+#   APP_EGRESS_NO_PROXY(default localhost,127.0.0.1,db)
 services:
   app:
     environment:
-      HTTP_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
-      HTTPS_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
-      NO_PROXY: ${JARVIS_EGRESS_NO_PROXY:-localhost,127.0.0.1,db}
+      HTTP_PROXY: ${APP_EGRESS_PROXY:-http://mihomo:7890}
+      HTTPS_PROXY: ${APP_EGRESS_PROXY:-http://mihomo:7890}
+      NO_PROXY: ${APP_EGRESS_NO_PROXY:-localhost,127.0.0.1,db}
     networks:
       egress: {}
   worker:
     environment:
-      HTTP_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
-      HTTPS_PROXY: ${JARVIS_EGRESS_PROXY:-http://mihomo:7890}
-      NO_PROXY: ${JARVIS_EGRESS_NO_PROXY:-localhost,127.0.0.1,db}
+      HTTP_PROXY: ${APP_EGRESS_PROXY:-http://mihomo:7890}
+      HTTPS_PROXY: ${APP_EGRESS_PROXY:-http://mihomo:7890}
+      NO_PROXY: ${APP_EGRESS_NO_PROXY:-localhost,127.0.0.1,db}
     networks:
       default: {}
       egress: {}
 networks:
   egress:
     external: true
-    name: ${JARVIS_EGRESS_NETWORK:-mihomo_proxy}
+    name: ${APP_EGRESS_NETWORK:-mihomo_proxy}

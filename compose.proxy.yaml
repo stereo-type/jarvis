@@ -7,4 +7,4 @@ services:
 networks:
   ingress:
     external: true
-    name: ${JARVIS_PROXY_NETWORK:?Set JARVIS_PROXY_NETWORK}
+    name: ${APP_PROXY_NETWORK:?Set APP_PROXY_NETWORK}

@@ -7,10 +7,10 @@ async function main() {
   if (process.argv.length !== 3 || (command !== 'create' && command !== 'reset'))
     throw new Error('Используйте make create-admin или make reset-admin.');
   const admins = configuredAdmins(process.env);
-  if (admins.size !== 1) throw new Error('Укажите единственный Telegram ID в JARVIS_TELEGRAM_ADMIN_ID.');
+  if (admins.size !== 1) throw new Error('Укажите единственный Telegram ID в APP_TELEGRAM_ADMIN_ID.');
   const [actor] = [...admins];
-  const allowed = new Set((process.env.JARVIS_ALLOWED_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean));
-  if (!actor || !allowed.has(actor)) throw new Error('Добавьте Telegram ID администратора в JARVIS_ALLOWED_USER_IDS.');
+  const allowed = new Set((process.env.APP_TELEGRAM_ALLOWED_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean));
+  if (!actor || !allowed.has(actor)) throw new Error('Добавьте Telegram ID администратора в APP_TELEGRAM_ALLOWED_USER_IDS.');
 
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   try {

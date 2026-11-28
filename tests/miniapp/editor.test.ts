@@ -17,6 +17,14 @@ test('редактор на мобильном экране сохраняет �
   const request=(path:string,token:string,data?:unknown)=>fetch(app+path,{method:data===undefined?'GET':'POST',
     headers:{authorization:'Bearer '+token,'content-type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});
   const owner=await login(42), member=await login(43);
+  for (const path of ['/api/credentials', '/api/connections']) {
+    assert.equal((await request(path,member)).status,403);
+    const catalog=await request(path,owner);
+    assert.equal(catalog.status,200);
+    const data=await catalog.text();
+    assert.match(data,/JARVIS_CRED_TELEGRAM__BOT_TOKEN/);
+    assert.doesNotMatch(data,/credential-fixture|APP_TELEGRAM_BOT_TOKEN|database-password/);
+  }
   assert.equal((await fetch(app+endpoint)).status,401);
   for (const [route,data] of [[endpoint,undefined],[endpoint+'/draft',{}],[endpoint+'/publish',{}],[endpoint+'/discard',{}]] as const) {
     assert.equal((await request(route,member,data)).status,403);
@@ -86,7 +94,9 @@ test('редактор на мобильном экране сохраняет �
   const download=page.waitForEvent('download');
   await page.getByRole('button',{name:'Скачать JSON'}).click();
   const path=await (await download).path();assert.ok(path);
-  const fromFile=JSON.parse(await readFile(path,'utf8'));
+  const exported=await readFile(path,'utf8');
+  assert.doesNotMatch(exported,/credential-fixture/);
+  const fromFile=JSON.parse(exported);
   assert.deepEqual(fromFile,published.graph);
   const form=fromFile.nodes.find((n:{id:string})=>n.id==='query');
   form.fields.push({key:'year',label:'Год выпуска',type:'string',maxLength:4});

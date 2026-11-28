@@ -1,3 +1,4 @@
+import { ConnectionResolver } from './config/connections.ts';
 import { readFile } from 'node:fs/promises';
 import { Pool, type PoolClient } from 'pg';
 import { Accounts, configuredAdmins } from './accounts.ts';
@@ -13,7 +14,7 @@ import { cinemaWebhookSecret, initialCinemaStatus } from './cinema/webhook.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 if (!process.env.DATABASE_URL && !process.env.PGHOST) throw new Error('Укажите подключение PostgreSQL');
-const auth = telegramAuth(process.env.JARVIS_BOT_TOKEN ?? '',process.env.JARVIS_ALLOWED_USER_IDS ?? '');
+const auth = telegramAuth(process.env.APP_TELEGRAM_BOT_TOKEN ?? '',process.env.APP_TELEGRAM_ALLOWED_USER_IDS ?? '');
 const pool = new Pool({connectionString:process.env.DATABASE_URL});
 pool.on('error', () => console.error('Потеряно соединение с PostgreSQL'));
 try {
@@ -23,9 +24,9 @@ try {
   const admins=configuredAdmins(process.env);
   const accounts=new Accounts(pool,auth.allowed,admins);
   await accounts.synchronizeRoles();
-  const enabled = process.env.JARVIS_CINEMA_ENABLED === 'true';
-  const telegram = enabled && process.env.JARVIS_CINEMA_TRANSPORT === 'telegram';
-  let cinema = initialCinemaStatus(process.env.JARVIS_CINEMA_ENABLED, process.env.JARVIS_CINEMA_TRANSPORT==='telegram');
+  const enabled = process.env.APP_CINEMA_ENABLED === 'true';
+  const telegram = enabled && process.env.APP_CINEMA_TRANSPORT === 'telegram';
+  let cinema = initialCinemaStatus(process.env.APP_CINEMA_ENABLED, process.env.APP_CINEMA_TRANSPORT==='telegram');
   const shutdown = new AbortController();
   const probe=new CinemaProbe(pool);
   // The file is baked into the app image. Development runs may have no build metadata.
@@ -33,8 +34,9 @@ try {
     .catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error; });
   const revision = revisionFile.trim();
   const buildCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) ? revision : null;
-  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe,buildCommit);
+  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.APP_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe,buildCommit);
   server.listen(Number(process.env.PORT ?? 8080),'0.0.0.0',() => console.log('Mini App готова'));
+  const connections=new ConnectionResolver();
   const inbox=async () => {
     while (telegram && !shutdown.signal.aborted) {
       const lost=new AbortController();
@@ -43,11 +45,14 @@ try {
       let client:PoolClient|undefined;
       let owned=false;
       try {
+        const connection=connections.telegram();
+        if (!connection) throw new TelegramInboxError('Проверьте токен Jarvis и числовой ID Filmobot.');
+        const bot=connection.token.split(':')[0];
         client=await pool.connect();
         client.on('error',disconnected);
         // One consumer per token across rolling app restarts. Closing the session releases the lock.
         const lock=await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS owned',
-          ['cinema.inbox/'+process.env.JARVIS_BOT_TOKEN!.split(':')[0]]);
+          ['cinema.inbox/'+bot]);
         owned=lock.rows[0].owned===true;
         if (owned) {
           await runner.cinema.setReplyRouteReady(false);
@@ -60,7 +65,7 @@ try {
           });
         } else {
           const route=await client.query('SELECT ready FROM jarvis_filmobot_routes WHERE bot=$1 AND peer=$2',
-            [process.env.JARVIS_BOT_TOKEN!.split(':')[0],process.env.JARVIS_FILMOBOT_ID]);
+            [bot,connection.peer]);
           cinema={enabled:true,canSend:route.rows[0]?.ready===true};
         }
       } catch (error) {

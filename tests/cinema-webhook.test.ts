@@ -5,14 +5,14 @@ import { cinemaWebhookSecret, initialCinemaStatus } from '../src/cinema/webhook.
 import { pollCinemaUpdates } from '../src/cinema/updates.ts';
 
 test('пустой override даёт стабильный секрет для этого бота',async()=>{
-  const config={...env,JARVIS_CINEMA_WEBHOOK_SECRET:''};
+  const config={...env,APP_CINEMA_WEBHOOK_SECRET:''};
   const secret=cinemaWebhookSecret(config);
   assert.match(secret,/^[A-Za-z0-9_-]{43}$/);
-  assert.notEqual(secret,cinemaWebhookSecret({...config,JARVIS_BOT_TOKEN:'2000:other'}));
+  assert.notEqual(secret,cinemaWebhookSecret({...config,JARVIS_CRED_TELEGRAM__BOT_TOKEN:'2000:other'}));
 
 });
 
-const env={JARVIS_PUBLIC_URL:'https://jarvis.example/',JARVIS_BOT_TOKEN:'1000:example',JARVIS_FILMOBOT_ID:'2000',JARVIS_CINEMA_WEBHOOK_SECRET:'0123456789abcdef'};
+const env={APP_PUBLIC_URL:'https://jarvis.example/',JARVIS_CRED_TELEGRAM__BOT_TOKEN:'1000:example',JARVIS_CFG_TELEGRAM__FILMOBOT_ID:'2000',APP_CINEMA_WEBHOOK_SECRET:'0123456789abcdef'};
 
 test('поиск доступен до подключения Filmobot и учитывает явное отключение',()=>{
   for(const mode of [undefined,'search','true']){
@@ -25,7 +25,7 @@ test('поиск доступен до подключения Filmobot и учи
 });
 
 test('переключает только собственный webhook и подтверждает пачку после обработки',async()=>{
-  for (const url of ['',env.JARVIS_PUBLIC_URL+'telegram/cinema/receipt','https://other.example/']) {
+  for (const url of ['',env.APP_PUBLIC_URL+'telegram/cinema/receipt','https://other.example/']) {
     const calls:string[]=[];
     const handled:number[]=[];
     const stop=new AbortController();

@@ -1,28 +1,29 @@
 services:
   app:
     environment:
-      JARVIS_N8N_LIVE_ENABLED: "true"
+      APP_N8N_LIVE_ENABLED: "true"
   worker:
     environment:
-      JARVIS_N8N_LIVE_ENABLED: "true"
-      JARVIS_N8N_CREDENTIALS_FILE: /run/secrets/n8n_credentials
-      JARVIS_N8N_CODER_ORIGIN: ${JARVIS_N8N_CODER_ORIGIN:-http://assistant-coder:3000}
-      JARVIS_N8N_MANAGER_ORIGIN: ${JARVIS_N8N_MANAGER_ORIGIN:-http://assistant-n8n:5678}
-      JARVIS_N8N_GIT_ORIGINS: ${JARVIS_N8N_GIT_ORIGINS:-}
-      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:?Set GOOGLE_SHEET_ID}
-      ADMIN_CHAT_ID: ${ADMIN_CHAT_ID:?Set ADMIN_CHAT_ID}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:?Set GITHUB_TOKEN}
-      GITHUB_OWNER: ${GITHUB_OWNER:-}
-      PROJECT_REPO: ${PROJECT_REPO:-}
-      MAX_PARALLEL_TASKS: ${MAX_PARALLEL_TASKS:-2}
-      STALL_TIMEOUT_HOURS: ${STALL_TIMEOUT_HOURS:-8}
-      MAX_STALL_RETRIES: ${MAX_STALL_RETRIES:-3}
+      APP_N8N_LIVE_ENABLED: "true"
+      APP_N8N_CREDENTIALS_FILE: /run/secrets/n8n_credentials
+      APP_N8N_CODER_ORIGIN: ${APP_N8N_CODER_ORIGIN:-http://assistant-coder:3000}
+      APP_N8N_MANAGER_ORIGIN: ${APP_N8N_MANAGER_ORIGIN:-http://assistant-n8n:5678}
+      APP_N8N_PROJECT_TOKEN_NAMES: ${APP_N8N_PROJECT_TOKEN_NAMES:-}
+      APP_N8N_GIT_ORIGINS: ${APP_N8N_GIT_ORIGINS:-}
+      JARVIS_CFG_N8N__GOOGLE_SHEET_ID: ${JARVIS_CFG_N8N__GOOGLE_SHEET_ID:?Set JARVIS_CFG_N8N__GOOGLE_SHEET_ID}
+      JARVIS_CFG_N8N__ADMIN_CHAT_ID: ${JARVIS_CFG_N8N__ADMIN_CHAT_ID:?Set JARVIS_CFG_N8N__ADMIN_CHAT_ID}
+      JARVIS_CRED_N8N__GITHUB_TOKEN: ${JARVIS_CRED_N8N__GITHUB_TOKEN:?Set JARVIS_CRED_N8N__GITHUB_TOKEN}
+      JARVIS_CFG_N8N__GITHUB_OWNER: ${JARVIS_CFG_N8N__GITHUB_OWNER:-}
+      JARVIS_CFG_N8N__PROJECT_REPO: ${JARVIS_CFG_N8N__PROJECT_REPO:-}
+      JARVIS_CFG_N8N__MAX_PARALLEL_TASKS: ${JARVIS_CFG_N8N__MAX_PARALLEL_TASKS:-2}
+      JARVIS_CFG_N8N__STALL_TIMEOUT_HOURS: ${JARVIS_CFG_N8N__STALL_TIMEOUT_HOURS:-8}
+      JARVIS_CFG_N8N__MAX_STALL_RETRIES: ${JARVIS_CFG_N8N__MAX_STALL_RETRIES:-3}
     secrets: [n8n_credentials]
     networks: [default, assistant]
 secrets:
   n8n_credentials:
-    file: ${JARVIS_N8N_HOST_CREDENTIALS_FILE:?Set the absolute path to the n8n credential export}
+    file: ${APP_N8N_HOST_CREDENTIALS_FILE:?Set the absolute path to the n8n credential export}
 networks:
   assistant:
     external: true
-    name: ${JARVIS_ASSISTANT_NETWORK:?Set the existing assistant network name}
+    name: ${APP_ASSISTANT_NETWORK:?Set the existing assistant network name}

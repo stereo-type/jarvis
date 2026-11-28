@@ -54,27 +54,22 @@ test("live adapters bind credentials, task cells, and HTTP destinations", async 
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const settings = {
-    JARVIS_N8N_LIVE_ENABLED: "true", JARVIS_N8N_CREDENTIALS_FILE: file,
-    JARVIS_N8N_CODER_ORIGIN: `http://127.0.0.1:${address.port}`, JARVIS_N8N_MANAGER_ORIGIN: "http://manager",
-    GOOGLE_SHEET_ID: "test-doc", ADMIN_CHAT_ID: "42", GITHUB_TOKEN: "private-fixture-token",
-    JARVIS_N8N_PROJECT_TOKEN_NAMES: "", JARVIS_N8N_GIT_ORIGINS: "",
+    APP_N8N_LIVE_ENABLED: "true", APP_N8N_CREDENTIALS_FILE: file,
+    APP_N8N_CODER_ORIGIN: `http://127.0.0.1:${address.port}`, APP_N8N_MANAGER_ORIGIN: "http://manager",
+    JARVIS_CFG_N8N__GOOGLE_SHEET_ID: "test-doc", JARVIS_CFG_N8N__ADMIN_CHAT_ID: "42",
+    JARVIS_CRED_N8N__GITHUB_TOKEN: "private-fixture-token",
+    APP_N8N_PROJECT_TOKEN_NAMES: "", APP_N8N_GIT_ORIGINS: "",
   };
-  const saved = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
-  Object.assign(process.env, settings);
-  t.after(() => { for (const [key, value] of Object.entries(saved)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  } });
-  const { io, env } = createQueueIO("live");
-  assert.ok(env.GITHUB_TOKEN && env.GITHUB_TOKEN !== settings.GITHUB_TOKEN);
-  assert.equal(env.JARVIS_N8N_CREDENTIALS_FILE, undefined);
+  const { io, env } = createQueueIO("live", settings);
+  assert.ok(env.GITHUB_TOKEN && env.GITHUB_TOKEN !== settings.JARVIS_CRED_N8N__GITHUB_TOKEN);
+  assert.equal(env.APP_N8N_CREDENTIALS_FILE, undefined);
   const payload = { taskId: "TASK-1", owner: "example", repo: "demo", platform: "github", baseUrl: "", token: env.GITHUB_TOKEN };
   const coder = "http://assistant-coder:3000/execute";
   await assert.rejects(io.http(node, "POST", coder, { ...payload, baseUrl: "https://example.invalid" }), /Git origin/);
   await assert.rejects(io.http(node, "POST", coder + "?test", payload), /destination/);
   await assert.rejects(io.http(node, "DELETE", "http://assistant-coder:3000/session/../execute", undefined), /destination/);
   assert.deepEqual(await io.http(node, "POST", coder, payload), { status: "PR_CREATED" });
-  assert.equal(receivedToken, settings.GITHUB_TOKEN);
+  assert.equal(receivedToken, settings.JARVIS_CRED_N8N__GITHUB_TOKEN);
   redirect = true;
   await assert.rejects(io.http(node, "POST", coder, payload), /HTTP 307/);
   assert.equal(coderCalls, 2);

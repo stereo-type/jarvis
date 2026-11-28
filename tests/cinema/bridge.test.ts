@@ -24,7 +24,7 @@ const hash = createHash('sha1').update(info).digest('hex');
 const digest = createHash('sha256').update(file).digest('hex');
 const token='1000:fixture';
 const secret='isolated_test_secret';
-const env={JARVIS_CINEMA_ENABLED:'true',JARVIS_CINEMA_TRANSPORT:'telegram',JARVIS_BOT_TOKEN:token,JARVIS_FILMOBOT_ID:'2000'};
+const env={APP_CINEMA_ENABLED:'true',APP_CINEMA_TRANSPORT:'telegram',JARVIS_CRED_TELEGRAM__BOT_TOKEN:token,JARVIS_CFG_TELEGRAM__FILMOBOT_ID:'2000'};
 
 async function filmobot(path:string,payload?:object) {
   const res=await fetch('http://filmobot:8080/'+path,{method:'POST',body:JSON.stringify(payload??{})});

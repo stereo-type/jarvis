@@ -1,3 +1,4 @@
+import { ConnectionResolver } from '../config/connections.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
@@ -52,7 +53,7 @@ function sessionCookie(res:ServerResponse, token:string, seconds:number) {
 
 function checkBrowserWrite(req:IncomingMessage) {
   const origin=URL.parse(req.headers.origin??'');
-  const configured=process.env.JARVIS_PUBLIC_URL;
+  const configured=process.env.APP_PUBLIC_URL;
   if (!origin || !['http:','https:'].includes(origin.protocol) || origin.origin!==req.headers.origin ||
       origin.host!==req.headers.host?.toLowerCase() || (configured && origin.origin!==URL.parse(configured)?.origin))
     throw new HttpError(403,'Откройте Jarvis на его основном адресе.');
@@ -61,6 +62,7 @@ function checkBrowserWrite(req:IncomingMessage) {
 }
 
 export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, accounts: Accounts, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe, buildCommit: string | null = null) {
+  const connections = new ConnectionResolver();
   const action = z.object({ step:z.string().min(1), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
   const startRequest = z.object({requestId:z.string().uuid()}).strict();
   const runPage = z.object({
@@ -116,6 +118,10 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         if (bearer!==undefined) await accounts.ensureTelegram(actor);
         return json(res,200,{telegramUserId:actor,role:canEdit?'admin':'user',canEdit,
           ...(canEdit ? {buildCommit} : {reason:admins.size?'user_not_admin':'admins_not_configured'})});
+      }
+      if (path==='/api/credentials' || path==='/api/connections') {
+        if (!canEdit) throw new HttpError(403,'Доступно только администратору Jarvis.');
+        if (req.method==='GET') return json(res,200,path==='/api/credentials' ? connections.catalog() : connections.list());
       }
       const adminRoutes=['/api/users','/api/cinema/ping','/api/admin'];
       if (!canEdit && adminRoutes.some(prefix=>path===prefix || path.startsWith(prefix+'/')))

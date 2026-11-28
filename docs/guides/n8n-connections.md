@@ -56,26 +56,26 @@ make check-n8n-access QUEUE_EXPORT=/path/to/queue_v9.json N8N_CREDENTIALS=/path/
 
 ## Docker Compose
 
-Укажите в окружении Jarvis `JARVIS_N8N_HOST_CREDENTIALS_FILE` (абсолютный путь к JSON) и `JARVIS_ASSISTANT_NETWORK` (существующая сеть сервисов assistant-coder и assistant-n8n). Выполните команды из каталога Jarvis, указав файл окружения своего assistant. Флаг `--quiet` проверяет конфигурацию без вывода её значений.
+Укажите в окружении Jarvis `APP_N8N_HOST_CREDENTIALS_FILE` (абсолютный путь к JSON) и `APP_ASSISTANT_NETWORK` (существующая сеть сервисов assistant-coder и assistant-n8n). Перенесите рабочие значения очереди из окружения assistant в отдельный локальный файл с именами из таблицы ниже. Выполните команды из каталога Jarvis и передайте этот файл через `--env-file`. Флаг `--quiet` проверяет конфигурацию без вывода её значений.
 
 ```sh
-docker compose --env-file /path/to/assistant/.env --env-file .env \
+docker compose --env-file .env --env-file /path/to/jarvis-queue.env \
   -f compose.yaml -f compose.n8n.yaml config --quiet
-docker compose --env-file /path/to/assistant/.env --env-file .env \
+docker compose --env-file .env --env-file /path/to/jarvis-queue.env \
   -f compose.yaml -f compose.n8n.yaml up -d --build --wait
 ```
 
-Если nginx подключается через `compose.proxy.yaml`, добавьте `-f compose.proxy.yaml` в обе команды. Overlay включает `JARVIS_N8N_LIVE_ENABLED=true` для app и worker. Доступ к credential export и сети assistant получает worker. Compose подставляет из файлов окружения выбранные по имени значения.
+Если nginx подключается через `compose.proxy.yaml`, добавьте `-f compose.proxy.yaml` в обе команды. Overlay включает `APP_N8N_LIVE_ENABLED=true` для app и worker. Доступ к credential export и сети assistant получает worker. Compose подставляет из файлов окружения выбранные по имени значения.
 
 | Настройка | Использование |
 | --- | --- |
-| `GOOGLE_SHEET_ID`, `ADMIN_CHAT_ID` | Единственная таблица очереди и чат для ошибок. |
-| `GITHUB_TOKEN`, `GITHUB_OWNER`, `PROJECT_REPO` | Токен по умолчанию и значения owner/repo, когда они отсутствуют в строке проекта. |
-| `MAX_PARALLEL_TASKS`, `STALL_TIMEOUT_HOURS`, `MAX_STALL_RETRIES` | Параллелизм на проект, порог зависания и число повторов. |
-| `JARVIS_N8N_CODER_ORIGIN` | По умолчанию `http://assistant-coder:3000`. Разрешены `POST /execute` и `DELETE /session/{taskId}`. |
-| `JARVIS_N8N_MANAGER_ORIGIN` | По умолчанию `http://assistant-n8n:5678`. Разрешён `POST /webhook/manager-task-complete`. |
-| `JARVIS_N8N_GIT_ORIGINS` | Дополнительные доверенные Git origin через запятую для проектов с собственным `BaseUrl`. По умолчанию доступны github.com и gitlab.com по HTTPS. |
+| `JARVIS_CFG_N8N__GOOGLE_SHEET_ID`, `JARVIS_CFG_N8N__ADMIN_CHAT_ID` | Единственная таблица очереди и чат для ошибок. |
+| `JARVIS_CRED_N8N__GITHUB_TOKEN`, `JARVIS_CFG_N8N__GITHUB_OWNER`, `JARVIS_CFG_N8N__PROJECT_REPO` | Токен по умолчанию и значения owner/repo, когда они отсутствуют в строке проекта. |
+| `JARVIS_CFG_N8N__MAX_PARALLEL_TASKS`, `JARVIS_CFG_N8N__STALL_TIMEOUT_HOURS`, `JARVIS_CFG_N8N__MAX_STALL_RETRIES` | Параллелизм на проект, порог зависания и число повторов. |
+| `APP_N8N_CODER_ORIGIN` | По умолчанию `http://assistant-coder:3000`. Разрешены `POST /execute` и `DELETE /session/{taskId}`. |
+| `APP_N8N_MANAGER_ORIGIN` | По умолчанию `http://assistant-n8n:5678`. Разрешён `POST /webhook/manager-task-complete`. |
+| `APP_N8N_GIT_ORIGINS` | Дополнительные доверенные Git origin через запятую для проектов с собственным `BaseUrl`. По умолчанию доступны github.com и gitlab.com по HTTPS. |
 
-Для проектов с `TokenEnvVar` добавьте переменные явно в локальный Compose override. Например, для проекта со значением `TEAM_GIT_TOKEN` передайте worker `TEAM_GIT_TOKEN: ${TEAM_GIT_TOKEN:?Set TEAM_GIT_TOKEN}` и `JARVIS_N8N_PROJECT_TOKEN_NAMES: TEAM_GIT_TOKEN`. Список допускает несколько имён через запятую. Code node получает ссылки на токены, действующие в пределах одного запуска. Worker заменяет ссылку значением при вызове `POST /execute`.
+Для проектов с `TokenEnvVar` добавьте переменные явно в локальный Compose override. Например, для проекта со значением `TEAM_GIT_TOKEN` передайте worker `JARVIS_CRED_N8N__TEAM_GIT_TOKEN: ${JARVIS_CRED_N8N__TEAM_GIT_TOKEN:?Set JARVIS_CRED_N8N__TEAM_GIT_TOKEN}` и `APP_N8N_PROJECT_TOKEN_NAMES: TEAM_GIT_TOKEN`. Список допускает несколько имён через запятую. Для совместимости с queue v9 разрешённые имена остаются прежними внутри `$env`. Code node получает открытые настройки и непрозрачные ссылки на токены, действующие в пределах одного запуска. Worker разрешает ссылку в защищённом слоте при вызове `POST /execute`. Дочерний процесс в обоих режимах запускается с пустым окружением и запрашивает сетевые операции у worker.
 
 Google Sheets использует OAuth refresh и записывает только указанные ячейки совпавшей строки `tasks` с режимом `RAW`. Заголовки должны находиться в первой строке, а значение `ID` задачи должно быть уникальным. Telegram использует метод `sendMessage` с credential узла ошибок. Адреса API Google и Telegram зафиксированы, HTTP redirects отключены. [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server#offline) · [Google Sheets batchUpdate](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchUpdate) · [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)

@@ -1,3 +1,4 @@
+import { ConnectionResolver } from '../config/connections.ts';
 import type { Pool } from 'pg';
 import type { CallResult } from '../runner/service-call.ts';
 import { parseCinemaReply, sendCinemaCommand, TelegramDeliveryError, type CinemaCommand, type CinemaReply } from './telegram.ts';
@@ -9,20 +10,23 @@ type CommandRow = { command:string; peer:string; request:CinemaCommand; reply:Ci
 export class FilmobotCommands {
   private pool:Pool;
   private env:NodeJS.ProcessEnv;
+  private readonly connections:ConnectionResolver;
   private send:typeof sendCinemaCommand;
 
   constructor(pool:Pool, env:NodeJS.ProcessEnv, send=sendCinemaCommand) {
     this.pool=pool;
     this.env=env;
+    this.connections=new ConnectionResolver(env);
     this.send=send;
   }
 
   get available() {
-    return this.env.JARVIS_CINEMA_ENABLED==='true' && Boolean(this.env.JARVIS_BOT_TOKEN && this.env.JARVIS_FILMOBOT_ID);
+    return this.env.APP_CINEMA_ENABLED==='true' && this.connections.telegram()!==undefined;
   }
 
   private get route() {
-    return [this.env.JARVIS_BOT_TOKEN?.split(':')[0] ?? '', this.env.JARVIS_FILMOBOT_ID ?? ''];
+    const telegram=this.connections.telegram();
+    return [telegram?.token.split(':')[0] ?? '', telegram?.peer ?? ''];
   }
 
   async setReplyRouteReady(ready:boolean) {
@@ -42,17 +46,19 @@ export class FilmobotCommands {
   }
 
   async start(run:CinemaRun, request:CinemaCommand, detail=''):Promise<CinemaResult> {
+    const telegram=this.connections.telegram();
+    if (!telegram) return {ok:false,code:'CONNECTION_NOT_CONFIGURED',retryable:false,ambiguous:false,delay:0};
     await this.pool.query(`INSERT INTO jarvis_filmobot_commands(command,run,step,peer,request,local_detail)
       VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(command) DO NOTHING`,
-      [run.command,run.id,run.step,this.env.JARVIS_FILMOBOT_ID,request,detail]);
+      [run.command,run.id,run.step,telegram.peer,request,detail]);
     return this.resume(run,(await this.find(run.command))!);
   }
 
   async resume(run:CinemaRun, row:CommandRow):Promise<CinemaResult> {
-    const peer=this.env.JARVIS_FILMOBOT_ID;
-    const token=this.env.JARVIS_BOT_TOKEN;
+    const telegram=this.connections.telegram();
+    const peer=this.connections.telegramPeer()?.peer;
     const fail=(code:string):CallResult=>({ok:false,code,retryable:false,ambiguous:false,delay:0,detail:row.local_detail});
-    if (!row.reply && !row.refused && !row.expired && this.available && row.peer===peer && token && await this.replyRouteReady()) {
+    if (!row.reply && !row.refused && !row.expired && this.available && telegram && row.peer===telegram.peer && await this.replyRouteReady()) {
       // Claim before I/O. Retries address the same bot with the same command and selection.
       const claim=await this.pool.query<{tries:number}>(`UPDATE jarvis_filmobot_commands
         SET tries=tries+1,next_send=now()+interval '60 seconds' WHERE command=$1 AND reply IS NULL AND NOT refused
@@ -61,7 +67,7 @@ export class FilmobotCommands {
         const context={run:run.id,command:run.command,op:row.request.op,peer:row.peer,attempt:claim.rows[0]!.tries};
         let accepted=false;
         try {
-          await this.send(token,row.peer,row.request,undefined,this.env.JARVIS_FILMOBOT_USERNAME);
+          await this.send(telegram.token,row.peer,row.request,undefined,telegram.username);
           accepted=true;
         }
         catch (err) {

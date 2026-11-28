@@ -1,3 +1,4 @@
+import { ConnectionResolver } from '../config/connections.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Pool } from 'pg';
@@ -10,10 +11,11 @@ const live="started>now()-interval '75 seconds'";
 export class CinemaProbe {
   private readonly pool:Pool;
   private readonly env:NodeJS.ProcessEnv;
+  private readonly connections:ConnectionResolver;
   private readonly trace:typeof traceTelegram;
   private readonly ping:typeof sendFilmobotPing;
   constructor(pool:Pool, env=process.env, trace=traceTelegram, ping=sendFilmobotPing) {
-    this.pool=pool;this.env=env;this.trace=trace;this.ping=ping;
+    this.pool=pool;this.env=env;this.connections=new ConnectionResolver(env);this.trace=trace;this.ping=ping;
   }
 
   async start(actor:string) {
@@ -38,7 +40,7 @@ export class CinemaProbe {
   }
 
   async receive(update:unknown) {
-    const id=filmobotPong(update,this.env.JARVIS_FILMOBOT_ID??'');
+    const id=filmobotPong(update,this.connections.telegramPeer()?.peer??'');
     if (!id)return false;
     await this.pool.query(`UPDATE jarvis_cinema_probe SET pong=coalesce(pong,now()) WHERE id=$1 AND ping_started IS NOT NULL AND ${live}`,[id]);
     return true;
@@ -64,8 +66,9 @@ export class CinemaProbe {
       note('Проверка началась в контейнере '+side);
       let inboxReady=true;
       if(side==='app') {
+        const telegram=this.connections.telegram();
         const state=await this.pool.query(`SELECT ready FROM jarvis_filmobot_routes WHERE bot=$1 AND peer=$2`,
-          [this.env.JARVIS_BOT_TOKEN?.split(':')[0]??'',this.env.JARVIS_FILMOBOT_ID??'']);
+          [telegram?.token.split(':')[0]??'',telegram?.peer??'']);
         inboxReady=state.rows[0]?.ready===true;
         note(inboxReady?'Очередь · Jarvis разрешил отправку команд':'Очередь · Jarvis подключает getUpdates для ответов');
         const current=await this.pool.query(`SELECT c.tries,c.accepted_at,c.deadline FROM jarvis_cinema_probe p
@@ -88,9 +91,8 @@ export class CinemaProbe {
   }
 
   private async roundTrip(id:string,note:Note) {
-    const token=this.env.JARVIS_BOT_TOKEN;
-    const peer=this.env.JARVIS_FILMOBOT_ID;
-    if(!token || !peer || this.env.JARVIS_CINEMA_ENABLED!=='true' || this.env.JARVIS_CINEMA_TRANSPORT!=='telegram') {
+    const telegram=this.connections.telegram();
+    if(!telegram || this.env.APP_CINEMA_ENABLED!=='true' || this.env.APP_CINEMA_TRANSPORT!=='telegram') {
       note('Ping пропущен · передача Filmobot через Telegram не настроена');return false;
     }
     const until=Date.now()+22000;
@@ -106,7 +108,7 @@ export class CinemaProbe {
     if(!reserved.rowCount)return false;
     note('Отправляем служебный ping · '+id);
     try {
-      await this.ping(token,peer,id,undefined,this.env.JARVIS_FILMOBOT_USERNAME);
+      await this.ping(telegram.token,telegram.peer,id,undefined,telegram.username);
       note('Telegram принял ping для Filmobot');
     }
     catch(error) {

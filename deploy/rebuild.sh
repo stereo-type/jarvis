@@ -38,7 +38,7 @@ trap on_err ERR
 #    compose поднимает второй стек `app-*` на занятом порту 8370.
 if [ -f "$ENV_SRC" ]; then
   cp "$ENV_SRC" .env
-  printf '\nCOMPOSE_PROJECT_NAME=jarvis\nJARVIS_PROXY_NETWORK=traefik_default\nJARVIS_PUBLIC_URL=%s\n' "$URL" >> .env
+  printf '\nCOMPOSE_PROJECT_NAME=jarvis\nAPP_PROXY_NETWORK=traefik_default\nAPP_PUBLIC_URL=%s\n' "$URL" >> .env
   chmod 600 .env
 fi
 

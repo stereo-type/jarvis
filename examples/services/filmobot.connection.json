@@ -3,8 +3,8 @@
   "id": "filmobot",
   "title": "Filmobot",
   "apiMajor": 1,
-  "baseUrlEnv": "FILMOBOT_BASE_URL",
-  "credential": { "type": "bearer", "tokenEnv": "FILMOBOT_SERVICE_TOKEN" },
+  "baseUrlEnv": "JARVIS_CFG_FILMOBOT__BASE_URL",
+  "credential": { "type": "bearer", "tokenEnv": "JARVIS_CRED_FILMOBOT__SERVICE_TOKEN" },
   "requiredHeaders": ["X-Jarvis-User-Id", "X-Request-Id"],
   "contractFile": "./filmobot.openapi.json",
   "operations": ["searchReleases", "enqueueDownload"]

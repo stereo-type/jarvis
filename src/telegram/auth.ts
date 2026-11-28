@@ -12,9 +12,9 @@ function equal(a: Buffer, b: Buffer) {
 }
 
 export function telegramAuth(botToken: string, whitelist: string, now = () => Math.floor(Date.now() / 1000)) {
-  if (!botToken.trim()) throw new Error('Требуется JARVIS_BOT_TOKEN');
+  if (!botToken.trim()) throw new Error('Требуется APP_TELEGRAM_BOT_TOKEN');
   const allowed = new Set(whitelist.split(',').map(s => s.trim()).filter(Boolean));
-  if ([...allowed].some(id => !/^[1-9][0-9]*$/.test(id))) throw new Error('Некорректный JARVIS_ALLOWED_USER_IDS');
+  if ([...allowed].some(id => !/^[1-9][0-9]*$/.test(id))) throw new Error('Некорректный APP_TELEGRAM_ALLOWED_USER_IDS');
   const telegramKey = createHmac('sha256','WebAppData').update(botToken).digest();
   const sessionKey = createHmac('sha256',botToken).update('jarvis-mini-app/session/v1').digest();
   function authorize(actor: string) {

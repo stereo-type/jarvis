@@ -18,7 +18,7 @@ Mini App отображает формы, списки выбора и резу�
 
 ## Подключение сервиса
 
-Соединение настраивает владелец Jarvis. В примере адрес задаёт `FILMOBOT_BASE_URL` (например, `http://filmobot:8080` в общей сети Compose), credential — `FILMOBOT_SERVICE_TOKEN`. Этот адрес относится к изолированному стенду. На Ubuntu подключение Filmobot выключено. За пределами доверенной внутренней сети используется HTTPS. [Описание подключения](../../../examples/services/filmobot.connection.json)
+Соединение настраивает владелец Jarvis. В примере адрес задаёт `JARVIS_CFG_FILMOBOT__BASE_URL` (например, `http://filmobot:8080` в общей сети Compose), credential — `JARVIS_CRED_FILMOBOT__SERVICE_TOKEN`. Этот адрес относится к изолированному стенду. На Ubuntu подключение Filmobot выключено. За пределами доверенной внутренней сети используется HTTPS. [Описание подключения](../../../examples/services/filmobot.connection.json)
 
 | Поле | Что делает Jarvis |
 |---|---|
@@ -41,7 +41,7 @@ CLI проверяет одно подключение на граф. Для р�
 
 ## Вызов операции
 
-1. Jarvis проверяет подпись Telegram `initData`, свежесть `auth_date` и числовой user ID из `JARVIS_ALLOWED_USER_IDS`. Управлять подключениями и публиковать графы могут владельцы из `JARVIS_ADMIN_USER_IDS`, которым также разрешён доступ. Токены ботов и сервисов хранятся в окружении backend. [Авторизация Telegram Mini Apps](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)
+1. Jarvis проверяет подпись Telegram `initData`, свежесть `auth_date` и числовой user ID из `APP_TELEGRAM_ALLOWED_USER_IDS`. Управлять подключениями и публиковать графы могут владельцы из `APP_TELEGRAM_ADMIN_USER_IDS`, которым также разрешён доступ. Токены ботов и сервисов хранятся в окружении backend. [Авторизация Telegram Mini Apps](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)
 2. Узел задаёт `service`, `apiMajor`, `operationId` и `args`. Backend строит запрос по контракту, кодирует query-параметры и сериализует JSON-тело. Пользовательские аргументы не могут переопределять адрес сервиса, путь операции или служебные заголовки.
 3. В профиле Filmobot backend передаёт `Authorization: Bearer …`, `X-Jarvis-User-Id` и `X-Request-Id`. Filmobot принимает ID пользователя только после проверки service token. Для собственных Telegram-команд Filmobot получает ID из Telegram update и применяет общий список разрешённых числовых ID. Оба адаптера передают один и тот же тип идентификатора в предметные операции. Внутренний API не публикуется через внешний ingress.
 4. Операция с побочным эффектом, поддерживающая повторы, помечается `x-jarvis-idempotency: required`. Узел передачи требует эту гарантию через `requireIdempotency: true`. Удаление гарантии из контракта блокирует публикацию этого графа. До вызова Jarvis сохраняет UUID в состоянии конкретного исполнения шага. При каждом повторе меняется `X-Request-Id`, а `Idempotency-Key`, actor и тело команды остаются прежними. Для стороннего API без такой гарантии автоматический повтор изменяющей операции отключён.

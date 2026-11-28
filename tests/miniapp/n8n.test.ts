@@ -56,7 +56,7 @@ test('queue_v9 загружается из n8n, открывается из че
   await page.getByLabel('Выбранный узел').selectOption({label:'Filter Ready Tasks · code'});
   const script=page.getByLabel('JavaScript (jsCode)');
   assert.match(await script.inputValue(),/readyTasks/);
-  const edited='return [{ json: { skip: true, reason: "Browser test" } }];';
+  const edited='return [{ json: { skip: typeof process === "undefined" && typeof fetch === "undefined" && !$env.JARVIS_CRED_TELEGRAM__BOT_TOKEN && !$env.APP_TELEGRAM_BOT_TOKEN, reason: "Browser test" } }];';
   await script.fill(edited);
   assert.equal(JSON.parse(await page.getByLabel('Параметры узла (JSON)').inputValue()).jsCode,edited);
   assert.ok(await start.isDisabled());
@@ -69,6 +69,7 @@ test('queue_v9 загружается из n8n, открывается из че
   assert.equal(await scope.getByText(/Call Coder|Mark IN_REVIEW/).count(),0);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   assert.deepEqual(errors,[]);
+  assert.doesNotMatch(await scope.innerText(),/credential-fixture/);
 
   async function token(actor:number){
     const res=await fetch(app+'/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:launchData(actor)})});

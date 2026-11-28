@@ -6,9 +6,9 @@ import { Accounts, configuredAdmins } from '../../src/accounts.ts';
 import { migrate } from '../../src/runner/storage.ts';
 
 test('Явный Telegram ID администратора имеет приоритет над legacy-списком', () => {
-  assert.deepEqual([...configuredAdmins({ JARVIS_TELEGRAM_ADMIN_ID: ' 90 ', JARVIS_ADMIN_USER_IDS: '91,92' })], ['90']);
-  assert.deepEqual([...configuredAdmins({ JARVIS_ADMIN_USER_IDS: '91, 92,91' })], ['91', '92']);
-  assert.throws(() => configuredAdmins({ JARVIS_TELEGRAM_ADMIN_ID: '91,92' }), /JARVIS_TELEGRAM_ADMIN_ID/);
+  assert.deepEqual([...configuredAdmins({ APP_TELEGRAM_ADMIN_ID: ' 90 ', APP_TELEGRAM_ADMIN_USER_IDS: '91,92' })], ['90']);
+  assert.deepEqual([...configuredAdmins({ APP_TELEGRAM_ADMIN_USER_IDS: '91, 92,91' })], ['91', '92']);
+  assert.throws(() => configuredAdmins({ APP_TELEGRAM_ADMIN_ID: '91,92' }), /APP_TELEGRAM_ADMIN_ID/);
 });
 
 test('Изменение роли и повторное добавление в whitelist требуют новых учётных данных', async t => {

@@ -29,14 +29,34 @@ test('PostgreSQL и Filmobot: перезапуск, конкуренция и в
   t.after(() => pool.end());
   const runner = new Runner(pool);
   await migrate(pool);
-  await runner.publish(connection, graph);
   const name = 'cinema.search-and-download';
+  const legacy = {
+    graph: JSON.parse(await readFile(graph,'utf8')),
+    config: JSON.parse(await readFile(connection,'utf8')),
+    api: JSON.parse(await readFile('examples/services/filmobot.openapi.json','utf8')),
+  };
+  legacy.config.baseUrlEnv='FILMOBOT_BASE_URL';
+  legacy.config.credential.tokenEnv='FILMOBOT_SERVICE_TOKEN';
+  await pool.query('INSERT INTO jarvis_definitions(workflow,revision,snapshot) VALUES($1,1,$2)',[name,legacy]);
+  await migrate(pool);
+  await runner.publish(connection, graph);
+  const persisted=await pool.query('SELECT snapshot FROM jarvis_definitions WHERE workflow=$1 AND revision=1',[name]);
+  assert.deepEqual(persisted.rows[0].snapshot,legacy);
   async function waitForChoice() {
     const id = await runner.start(name, actor);
     assert.equal(await runner.act(id, actor, 'query', 'submit', { query: 'Фильм' }), true);
-    await cli('tick');
-    await cli('tick');
-    return id;
+    for (let i=0; i<6; i++) {
+      if (await cli('tick')) {
+        const state=await runner.view(id,actor);
+        if (state.step==='choose') return id;
+        if (state.status==='done') break;
+      } else {
+        const {rows}=await pool.query<{delay:number}>(`SELECT greatest(0,extract(epoch FROM due-clock_timestamp())*1000)::integer AS delay
+          FROM jarvis_runs WHERE id=$1`,[id]);
+        await sleep(Math.min(rows[0]?.delay ?? 0,5000)+5);
+      }
+    }
+    assert.fail('Выбор не открыт: '+JSON.stringify({view:await runner.view(id,actor),history:await runner.history(id,actor)}));
   }
   const run = await waitForChoice();
   const view = await cli('show', run, actor);

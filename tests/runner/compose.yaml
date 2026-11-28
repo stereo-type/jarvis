@@ -34,8 +34,8 @@ services:
     image: jarvis-config-dev:local
     environment:
       DATABASE_URL: postgres://postgres:test@db/jarvis_test
-      FILMOBOT_BASE_URL: http://filmobot:8080
-      FILMOBOT_SERVICE_TOKEN: fixture
+      JARVIS_CFG_FILMOBOT__BASE_URL: http://filmobot:8080
+      JARVIS_CRED_FILMOBOT__SERVICE_TOKEN: fixture
     depends_on:
       filmobot: { condition: service_healthy }
     command: ["node", "--test", "tests/runner/integration.test.ts"]

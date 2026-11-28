@@ -1,3 +1,4 @@
+import { ConnectionResolver } from '../config/connections.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const receiptPath = '/telegram/cinema/receipt';
@@ -31,9 +32,10 @@ export function networkReason(error:unknown,depth=0):string|undefined {
 }
 
 export function cinemaWebhookSecret(env:NodeJS.ProcessEnv) {
-  if (env.JARVIS_CINEMA_WEBHOOK_SECRET) return env.JARVIS_CINEMA_WEBHOOK_SECRET;
-  if (!env.JARVIS_BOT_TOKEN) return '';
-  return createHmac('sha256',env.JARVIS_BOT_TOKEN).update('jarvis/cinema/receipt/v1').digest('base64url');
+  if (env.APP_CINEMA_WEBHOOK_SECRET) return env.APP_CINEMA_WEBHOOK_SECRET;
+  const token=new ConnectionResolver(env).credential('JARVIS_CRED_TELEGRAM__BOT_TOKEN');
+  if (!token) return '';
+  return createHmac('sha256',token).update('jarvis/cinema/receipt/v1').digest('base64url');
 }
 
 export function initialCinemaStatus(mode:string|undefined, telegram:boolean):CinemaStatus {
@@ -41,9 +43,9 @@ export function initialCinemaStatus(mode:string|undefined, telegram:boolean):Cin
     ? {enabled:true,canSend:false,message:'Подключаем Telegram для передачи в Filmobot.'}
     : {enabled:true,canSend:true};
   if (telegram && (mode===undefined || mode==='search')) return {
-    enabled:true,canSend:false,message:'Доступен поиск. Для передачи в Filmobot включите JARVIS_CINEMA_ENABLED=true на Ubuntu.'
+    enabled:true,canSend:false,message:'Доступен поиск. Для передачи в Filmobot включите APP_CINEMA_ENABLED=true на Ubuntu.'
   };
-  return {enabled:false,canSend:false,message:'Кино выключено на Ubuntu. Для поиска задайте JARVIS_CINEMA_ENABLED=search, для поиска и передачи — true.'};
+  return {enabled:false,canSend:false,message:'Кино выключено на Ubuntu. Для поиска задайте APP_CINEMA_ENABLED=search, для поиска и передачи — true.'};
 }
 
 export function checkSecret(secret: string, value: string | string[] | undefined) {
