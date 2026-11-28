@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { Runner } from './runner/engine.ts';
 import { migrate } from './runner/storage.ts';
 import { QueueJobs } from './n8n/jobs.ts';
+import { CinemaProbe } from './cinema/probe.ts';
 
 async function main(args: string[]) {
   if (!process.env.DATABASE_URL && !process.env.PGHOST) throw new Error('Укажите подключение PostgreSQL');
@@ -30,6 +31,14 @@ async function main(args: string[]) {
         process.once('SIGTERM', stop);
         process.once('SIGINT', stop);
         const jobs=new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true');
+        const probe=new CinemaProbe(pool);
+        const probeLoop=(async()=>{
+          while(!stopping) {
+            try {await probe.run('worker');}
+            catch {console.error('Сбой чтения диагностики связи worker');}
+            if (!stopping) await sleep(1000);
+          }
+        })();
         const queueLoop=(async()=>{
           while(!stopping) {
             try{if(!await jobs.tick(controller.signal))await sleep(1000);}
@@ -49,7 +58,7 @@ async function main(args: string[]) {
             await sleep(1000);
           }
         }
-        await queueLoop;
+        await Promise.all([queueLoop,probeLoop]);
         return;
       }
     }

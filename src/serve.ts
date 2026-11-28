@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { CinemaProbe } from './cinema/probe.ts';
 import { WorkflowEditor } from './editor.ts';
 import { QueueJobs } from './n8n/jobs.ts';
 import { Runner } from './runner/engine.ts';
@@ -23,7 +24,7 @@ try {
   let cinema = initialCinemaStatus(process.env.JARVIS_CINEMA_ENABLED, process.env.JARVIS_CINEMA_TRANSPORT==='telegram');
   const shutdown = new AbortController();
   if (telegram) await runner.cinema.setReplyRouteReady(false);
-  const server = miniAppServer(runner,auth,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '');
+  const server = miniAppServer(runner,auth,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',new CinemaProbe(pool));
   server.listen(Number(process.env.PORT ?? 8080),'0.0.0.0',() => console.log('Mini App готова'));
   if (telegram) void (async()=>{
     while (!shutdown.signal.aborted) {

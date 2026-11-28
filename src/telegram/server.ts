@@ -6,6 +6,7 @@ import { HttpError, telegramAuth } from './auth.ts';
 import type { WorkflowEditor } from '../editor.ts';
 import type { QueueJobs } from '../n8n/jobs.ts';
 import { checkSecret, receiptPath, type CinemaStatus } from '../cinema/webhook.ts';
+import type { CinemaProbe } from '../cinema/probe.ts';
 
 const cinema = 'cinema.search-and-download';
 const assets = new Map<string, [string, string]>([
@@ -36,7 +37,7 @@ function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data));
 }
 
-export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '') {
+export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe) {
   const action = z.object({ step:z.string().max(100), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
   return createServer(async (req,res) => {
     res.setHeader('Cache-Control','no-store');
@@ -54,7 +55,8 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
       if (path === '/health' && req.method === 'GET') { await healthy(); return json(res,200,{ok:true}); }
       if (receiptSecret && path===receiptPath && req.method==='POST') {
         if (!checkSecret(receiptSecret,req.headers['x-telegram-bot-api-secret-token'])) throw new HttpError(403,'Доступ запрещён.');
-        await runner.cinema.receive(await body(req,1024*1024));
+        const update=await body(req,1024*1024);
+        if(!await probe?.receive(update))await runner.cinema.receive(update);
         return json(res,200,{ok:true});
       }
       if (path === '/api/session' && req.method === 'POST') {
@@ -63,6 +65,18 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
       }
       if (!path.startsWith('/api/')) throw new HttpError(404,'Страница не найдена');
       const actor = auth.actor(req.headers.authorization);
+      if(probe && path==='/api/cinema/ping' && req.method==='POST') {
+        z.object({}).strict().parse(await body(req));
+        const id=await probe.start(actor);
+        if(!id)throw new HttpError(429,'Проверка связи уже выполняется. Повторите чуть позже.');
+        return json(res,202,{id});
+      }
+      if(probe && path.startsWith('/api/cinema/ping/') && req.method==='GET') {
+        const id=path.slice('/api/cinema/ping/'.length);
+        const report=z.string().uuid().safeParse(id).success && await probe.view(actor,id);
+        if(!report)throw new HttpError(404,'Проверка не найдена.');
+        return json(res,200,report);
+      }
       if (path === '/api/me' && req.method === 'GET') {
         const canEdit=admins.has(actor);
         return json(res,200,{

@@ -14,6 +14,7 @@ import { telegramAuth } from '../../src/telegram/auth.ts';
 import { miniAppServer } from '../../src/telegram/server.ts';
 import { WorkflowEditor } from '../../src/editor.ts';
 import { QueueJobs } from '../../src/n8n/jobs.ts';
+import { CinemaProbe } from '../../src/cinema/probe.ts';
 
 const info = Buffer.from('d6:lengthi1e4:name11:fixture.bin12:piece lengthi16384e6:pieces20:01234567890123456789e');
 const file = Buffer.concat([Buffer.from('d4:info'),info,Buffer.from('e')]);
@@ -30,9 +31,9 @@ async function filmobot(path:string,payload?:object) {
   return result;
 }
 
-async function miniApp(t: TestContext, pool: Pool, runner: Runner, canSend = () => true) {
+async function miniApp(t: TestContext, pool: Pool, runner: Runner, canSend = () => true, probe?:CinemaProbe) {
   const server = miniAppServer(runner, telegramAuth(token, '42,43'), async () => {},
-    () => ({enabled: true, canSend: canSend()}), new WorkflowEditor(pool), new Set(), new QueueJobs(pool, false), secret);
+    () => ({enabled: true, canSend: canSend()}), new WorkflowEditor(pool), new Set(), new QueueJobs(pool, false), secret,probe);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
@@ -63,6 +64,36 @@ async function miniApp(t: TestContext, pool: Pool, runner: Runner, canSend = () 
   }
   return {login, webhook};
 }
+
+test('ручной ping из worker до разрешённого Filmobot и pong через webhook',async t=>{
+  const pool=new Pool({connectionString:process.env.DATABASE_URL});
+  t.after(()=>pool.end());
+  await migrate(pool);
+  const probe=new CinemaProbe(pool,env,async(side,_env,note)=>{
+    note('проверен '+side);return true;
+  },async(_token,_peer,id)=>{
+    const result=await filmobot('command',{text:'jarvis.ping/1 '+id});
+    assert.equal(result.text,'filmobot.pong/1 '+id);
+    assert.equal(await webhook(result.text,2000,'wrong'),403);
+    assert.equal(await webhook(result.text,2001),200);
+    assert.equal((await pool.query('SELECT pong FROM jarvis_cinema_probe')).rows[0].pong,null);
+    assert.equal(await webhook(result.text),200);
+  });
+  const {login,webhook}=await miniApp(t,pool,new Runner(pool,env),()=>true,probe);
+  const api=await login(42);
+  const other=await login(43);
+  const {id}=await api('/api/cinema/ping',{});
+  assert.equal((await api('/api/cinema/ping',{})).id,id);
+  const path='/api/cinema/ping/'+id;
+  await assert.rejects(other(path),/404/);
+  await assert.rejects(other('/api/cinema/ping',{}),/429/);
+  assert.equal((await api(path)).worker,'queued');
+  await Promise.all([probe.run('worker'),probe.run('worker')]);
+  const report=await api(path);
+  assert.deepEqual([report.app,report.worker],['ok','ok']);
+  assert.match(report.events.at(-1).message,/Pong получен/);
+  assert.equal(report.events.filter((e:{message:string})=>e.message.includes('Отправляем служебный')).length,1);
+});
 
 test('Mini App → RuTor → Telegram document → Filmobot watch folder → authenticated receipt after restart and redelivery',async t=>{
   const pool=new Pool({connectionString:process.env.DATABASE_URL});

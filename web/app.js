@@ -52,6 +52,53 @@ function WorkflowForm({run, busy, enabled, submit}) {
     <button className="primary" disabled=${busy || !enabled || !valid}>${cinema?'Найти раздачи':'Продолжить'}</button></form></section>`;
 }
 
+function ConnectionCheck({api}) {
+  const [id,setId]=useState(null);
+  const [report,setReport]=useState(null);
+  const [starting,setStarting]=useState(false);
+  const [error,setError]=useState('');
+  const [copied,setCopied]=useState(false);
+  const locked=useRef(false);
+  async function start() {
+    if(locked.current)return;
+    locked.current=true;setStarting(true);setError('');setCopied(false);setReport(null);setId(null);
+    try {setId((await api('cinema/ping',{})).id);}
+    catch(e){setError(e.message);}
+    finally{locked.current=false;setStarting(false);}
+  }
+  useEffect(()=>{
+    if(!id)return;
+    let live=true,timer;
+    const until=Date.now()+85000;
+    async function read(){
+      try {
+        const r=await api('cinema/ping/'+id);
+        if(!live)return;
+        setReport(r);setError('');
+        if(r.expired || [r.app,r.worker].every(s=>['ok','failed'].includes(s)))return;
+      } catch(e){if(live)setError(e.message);}
+      if(live && Date.now()<until)timer=setTimeout(read,750);
+      else if(live){setId(null);setError('Связь с Jarvis потеряна. Можно повторить проверку.');}
+    }
+    read();
+    return ()=>{live=false;clearTimeout(timer);};
+  },[id]);
+  const states={queued:'ожидает запуска',running:'проверяется',ok:'связь подтверждена',failed:'обнаружена проблема'};
+  const status=s=>report?.expired && ['running','queued'].includes(s)?'нет результата за 75 с':states[s];
+  const active=starting || (id && (!report || (!report.expired && [report.app,report.worker].some(s=>['running','queued'].includes(s)))));
+  const lines=report?.events.map(e=>new Date(e.at).toLocaleTimeString('ru-RU')+'  '+e.side+' · '+e.message)??[];
+  return h`<section className="connection"><button className="secondary" onClick=${start} disabled=${active}>${active?'Проверяем связь…':report?'Проверить связь ещё раз':'Проверить связь'}</button>
+    ${(starting||id) && h`<div className="panel"><h2>Диагностика связи</h2>
+      <p role="status">${report?'app · '+status(report.app)+' / worker · '+status(report.worker):'Запрашиваем свежую проверку у Jarvis…'}</p>
+      ${report && h`<p>Начало в ${new Date(report.started).toLocaleTimeString('ru-RU')}. Маршруты видны до шлюза контейнера. VPN и правила маршрутизации хоста могут находиться за ним.</p>`}
+      <ol className="probe-log" role="log">${lines.map((line,i)=>h`<li key=${i}>${line}</li>`)}</ol>
+      ${lines.length>0 && navigator.clipboard && h`<button className="secondary" onClick=${async()=>{
+        try{await navigator.clipboard.writeText(['Проверка '+id,...lines].join('\n'));setCopied(true);}
+        catch{setError('Доступ к буферу закрыт. Текст журнала можно выделить вручную.');}
+      }}>${copied?'Скопировано':'Скопировать журнал'}</button>`}</div>`}
+      ${error && h`<p role="alert">${error}</p>`}</section>`;
+}
+
 function App() {
   const [token,setToken] = useState('');
   const [authError,setAuthError] = useState('');
@@ -198,6 +245,7 @@ function App() {
   const open = id => doAction(async()=>{setRun(await api(id?'runs/'+id:'runs',id?undefined:{}));setJournal(null);});
   const act = (event,data={}) => doAction(async()=>setRun(await api('runs/'+run.id+'/actions',{step:run.step,event,data})));
   const button = (text,fn,secondary=false)=>h`<button disabled=${busy} className=${secondary?'secondary':'primary'} onClick=${fn}>${text}</button>`;
+  const check=h`<${ConnectionCheck} api=${api}/>`;
   let content;
   if(authError) content=h`<section className="panel"><h1>Доступ к Jarvis</h1><p role="alert">${authError}</p><a className="primary" href=${launch}>Открыть в Telegram</a></section>`;
   else if(!token) content=h`<p role="status">Подключаемся к Telegram…</p>`;
@@ -207,6 +255,7 @@ function App() {
       <button className="primary" disabled=${busy || !cinemaEnabled} onClick=${()=>open()}>Найти фильм</button></div>
       <img className="robot" src="/robot.jpg" alt="" /></section>
     ${cinema?.message && h`<p className="cinema-status" role="status">${cinema.message}</p>`}
+    ${check}
     ${canEdit && h`<button className="editor-entry" onClick=${()=>setEditing(true)}><span aria-hidden="true">⑂</span><strong>Редактор workflow</strong><b aria-hidden="true">→</b></button>`}
     <section className="recent"><h2>Последние запуски</h2>
     ${recent===null ? h`<p role="status">Загружаем историю…</p>` : !recent.length ? h`<p>Здесь появятся ваши поиски и квитанции.</p>` : recent.map(r=>h`
@@ -234,6 +283,7 @@ function App() {
     ${slow && h`<p>Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
     ${run && button('На главную',home,true)}</header>${content}
+    ${token && !authError && !editing && run && check}
     ${error && !authError && h`<p className="error" role="alert">${error}</p>`}</main>`;
 }
 ReactDOM.createRoot(document.getElementById('root')).render(h`<${App}/>`);

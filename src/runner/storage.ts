@@ -63,6 +63,12 @@ export async function migrate(pool: Pool) {
       CREATE TABLE IF NOT EXISTS jarvis_filmobot_routes (
         bot text NOT NULL, peer text NOT NULL, ready boolean NOT NULL, PRIMARY KEY(bot,peer)
       );
+      CREATE TABLE IF NOT EXISTS jarvis_cinema_probe (
+        singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), id uuid NOT NULL, actor text NOT NULL,
+        started timestamptz NOT NULL DEFAULT now(), app text NOT NULL DEFAULT 'queued',
+        worker text NOT NULL DEFAULT 'queued', events jsonb NOT NULL DEFAULT '[]',
+        ping_started timestamptz, pong timestamptz
+      );
       CREATE TABLE IF NOT EXISTS jarvis_cinema_deliveries (
         command uuid PRIMARY KEY, run uuid NOT NULL REFERENCES jarvis_runs ON DELETE CASCADE,
         step text NOT NULL, peer text NOT NULL, digest text NOT NULL, document bytea,

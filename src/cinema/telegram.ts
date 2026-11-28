@@ -153,6 +153,20 @@ export async function sendCinemaCommand(
   if (message.text !== text) throw new TelegramDeliveryError('uncertain');
 }
 
+export async function sendFilmobotPing(token:string,peer:string,id:string,http=fetchTelegram,username?:string) {
+  if (!commandId.test(id)) throw new Error('Некорректный ID проверки');
+  const text='jarvis.ping/1 '+id;
+  const message=await sendPinned(token,peer,'sendMessage',new URLSearchParams({text}),http,username);
+  if (message.text!==text) throw new TelegramDeliveryError('uncertain');
+}
+
+export function filmobotPong(update:unknown,peer:string) {
+  const text=peerText(update,peer);
+  if (!text?.startsWith('filmobot.pong/1 ')) return;
+  const id=text.slice('filmobot.pong/1 '.length);
+  return commandId.test(id)?id:undefined;
+}
+
 function peerText(update: unknown, peerId: string): string | null {
   if (!validPeer(peerId) || !record(update) || !record(update.message)) return null;
   const message = update.message;

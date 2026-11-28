@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { fetchTelegram } from '../src/cinema/telegram-fetch.ts';
+import { traceTelegram } from '../src/cinema/network-trace.ts';
 
 test('Telegram использует прокси контейнера и соблюдает NO_PROXY',async t=>{
   const server=createServer((_req,res)=>res.end('direct'));
@@ -25,4 +26,14 @@ test('Telegram использует прокси контейнера и соб�
   await assert.rejects(fetchTelegram('https://api.telegram.org/',{signal:AbortSignal.timeout(3000)}));
   assert.deepEqual(connects,['api.telegram.org:443']);
   assert.equal(await (await fetchTelegram(local)).text(),'direct');
+  const lines:string[]=[];
+  process.env.https_proxy=local.replace('://','://user:private-key@');
+  assert.equal(await traceTelegram('worker',{...process.env,JARVIS_BOT_TOKEN:'1000:fixture'},s=>lines.push(s)),false);
+  const report=lines.join('\n');
+  assert.match(report,/Настроен прокси http:\/\/127/);
+  assert.match(report,/Контрольный TCP/);
+  assert.match(report,/Трассировка UDP до 127\.0\.0\.1/);
+  assert.match(report,/CONNECT/);
+  assert.match(report,/502/);
+  assert.doesNotMatch(report,/private-key|1000:fixture/);
 });

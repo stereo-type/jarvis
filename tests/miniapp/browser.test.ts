@@ -23,6 +23,18 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
     contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(launch)+',colorScheme:"dark",ready(){},expand(){},onEvent(){},offEvent(){}}};',
   }));
   await page.goto(app);
+  let reads=0;
+  const now=new Date().toISOString();
+  await page.route('**/api/cinema/ping',route=>route.fulfill({json:{id:'demo'}}));
+  await page.route('**/api/cinema/ping/demo',route=>{
+    reads++;
+    return route.fulfill({json:{started:now,app:reads===1?'running':'failed',worker:'failed',expired:false,
+      events:[{at:now,side:'app',message:'Проверяем DNS'},...(reads>1?[{at:now,side:'app',message:'TCP · ETIMEDOUT'}]:[])]}});
+  });
+  await page.getByRole('button',{name:'Проверить связь',exact:true}).click();
+  await page.getByRole('log').getByText(/Проверяем DNS/).waitFor();
+  await page.getByRole('log').getByText(/TCP · ETIMEDOUT/).waitFor();
+  assert.ok(reads>=2);
   await page.getByRole('button',{name:'Найти фильм'}).click();
   await page.getByRole('searchbox').fill('Солярис');
   await page.getByRole('button',{name:'Найти раздачи'}).click();

@@ -6,7 +6,7 @@ export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string; c
 
 export class WebhookSetupError extends Error {}
 
-function networkReason(error:unknown,depth=0):string|undefined {
+export function networkReason(error:unknown,depth=0):string|undefined {
   if (!(error instanceof Error) || depth>5) return;
   if (error.name==='TimeoutError') return 'истекло время ожидания ответа';
   const proxyStatus=/^Proxy response \(([1-5]\d{2})\)/i.exec(error.message);
