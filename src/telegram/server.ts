@@ -113,6 +113,10 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
           const status=cinemaStatus();
           if (input.event!=='cancel' && (!status.enabled || input.event==='select' && !status.canSend))
             throw new HttpError(503,status.message ?? 'Передача в Filmobot недоступна.');
+          if (input.step==='query' && input.event==='submit') {
+            const current=await runner.submitCinemaQuery(id,actor,input.data);
+            return json(res,200,await runner.view(current,actor));
+          }
           await runner.act(id,actor,input.step,input.event,input.data);
           return json(res,200,await runner.view(id,actor));
         }

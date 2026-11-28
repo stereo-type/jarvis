@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { compileCatalog, readCatalogFiles } from '../config/catalog.ts';
 import { readJson } from '../config/schema.ts';
 import { compileWorkflow, type WorkflowNode } from '../config/workflow.ts';
@@ -10,7 +10,8 @@ type Snapshot = { graph: unknown; config: unknown; api: unknown };
 type Run = {
   id: string; actor: string; workflow: string; revision: number; step: string;
   status: 'ready' | 'waiting' | 'done'; command: string; lease: string | null; attempts: number; uncertain: boolean;
-  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; remote?:boolean;
+  outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null;
+  remote?:boolean; accepted?:boolean;
 };
 function compile(snapshot: Snapshot) {
   const catalog = compileCatalog(snapshot.config, snapshot.api, 'опубликованный контракт');
@@ -35,8 +36,9 @@ function items(node: Extract<WorkflowNode, {type:'ui.choice'}>, run: Run) {
   return resolveValue(node.items, run.outputs) as Record<string, unknown>[];
 }
 
-const joinedRun = `SELECT r.*, d.snapshot, EXISTS(SELECT 1 FROM jarvis_filmobot_commands c WHERE c.command=r.command) AS remote
-  FROM jarvis_runs r JOIN jarvis_definitions d USING(workflow,revision)`;
+const joinedRun = `SELECT r.*, d.snapshot, c.command IS NOT NULL AS remote, c.accepted_at IS NOT NULL AS accepted
+  FROM jarvis_runs r JOIN jarvis_definitions d USING(workflow,revision)
+  LEFT JOIN jarvis_filmobot_commands c ON c.command=r.command`;
 
 export class Runner {
   private pool: Pool;
@@ -69,29 +71,30 @@ export class Runner {
     return id;
   }
 
-  private async owned(id: string, actor: string) {
-    const result = await this.pool.query<Run>(joinedRun + ' WHERE r.id=$1 AND r.actor=$2', [id, actor]);
+  private async owned(id: string, actor: string, db:Pool|PoolClient=this.pool) {
+    const result = await db.query<Run>(joinedRun + ' WHERE r.id=$1 AND r.actor=$2', [id, actor]);
     if (!result.rows[0]) throw new RunNotFound('Запуск не найден');
     return result.rows[0];
   }
 
   async view(id: string, actor: string) {
-    const run = await this.owned(id, actor);
+    let run = await this.owned(id, actor);
+    if (run.resumed_run) run=await this.owned(run.resumed_run,actor);
     const node = compile(run.snapshot).graph.nodes.get(run.step)!;
-    const base = { id, step: run.step, status: run.status, workflow: run.workflow, revision: run.revision };
+    const base = { id:run.id, step: run.step, status: run.status, workflow: run.workflow, revision: run.revision };
     switch (node.type) {
       case 'ui.form': return { ...base, title: node.title, fields: node.fields };
       case 'ui.choice': {
         const source=node.items.$ref.split('.')[0]!;
         const remote=await this.pool.query(`SELECT 1 FROM jarvis_filmobot_commands
           WHERE run=$1 AND step=$2 AND command::text=$3 AND request->>'op'='search' LIMIT 1`,
-          [id,source,(run.outputs[source] as {searchId?:string}|undefined)?.searchId ?? null]);
+          [run.id,source,(run.outputs[source] as {searchId?:string}|undefined)?.searchId ?? null]);
         return { ...base, ...(remote.rowCount ? {executor:'filmobot'} : {}), title: node.title, expiresAt: run.expires, choices: items(node, run).map(item => ({
           value: item[node.valueField], label: item[node.labelField], details: Object.fromEntries(node.detailFields.map(k => [k, item[k]])),
         })) };
       }
       case 'ui.result': return { ...base, title: node.title, receipt: resolveValue(node.receipt, run.outputs) };
-      default: return run.remote ? {...base,executor:'filmobot'} : base;
+      default: return run.remote ? {...base,executor:'filmobot',telegramAccepted:run.accepted} : base;
     }
   }
 
@@ -103,24 +106,79 @@ export class Runner {
   }
 
   async recent(actor: string, workflow: string) {
-    const result = await this.pool.query(`SELECT id, step, status, created_at AS "createdAt",
-      outputs->'query'->>'query' AS query FROM jarvis_runs
-      WHERE actor=$1 AND workflow=$2 ORDER BY created_at DESC, id DESC LIMIT 20`, [actor, workflow]);
+    const result = await this.pool.query(`WITH submitted AS (
+      SELECT id,step,status,created_at,revision,outputs->'query'->>'query' AS query FROM jarvis_runs
+      WHERE actor=$1 AND workflow=$2 AND nullif(trim(outputs->'query'->>'query'),'') IS NOT NULL
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY revision,
+        CASE WHEN status='ready' AND step IN ('search','found') THEN 'query:'||lower(trim(query)) ELSE id::text END
+        ORDER BY created_at DESC,id DESC) AS position FROM submitted
+    ) SELECT id,step,status,created_at AS "createdAt",query FROM ranked WHERE position=1
+      ORDER BY created_at DESC,id DESC LIMIT 20`, [actor, workflow]);
     return result.rows;
   }
 
-  private async advance(run: Run, def: Definition, dest: string, output?: unknown, requireValidChoice = false, keepCommand = false) {
+  private async advance(run: Run, def: Definition, dest: string, output?: unknown, requireValidChoice = false, keepCommand = false, db:Pool|PoolClient=this.pool) {
     const outputs = output === undefined ? run.outputs : { ...run.outputs, [run.step]: output };
     const next = def.graph.nodes.get(dest)!;
     const status = next.type === 'ui.result' ? 'done' : ['ui.form','ui.choice'].includes(next.type) ? 'waiting' : 'ready';
     const expires = next.type === 'ui.choice' ? resolveValue(next.expiresAt, outputs) : null;
     // Условие по step и lease отсекает повторный клик и запоздалый ответ предыдущего worker.
-    const changed = await this.pool.query(`UPDATE jarvis_runs SET step=$5,status=$6,outputs=$7,expires=$8,
+    const changed = await db.query(`UPDATE jarvis_runs SET step=$5,status=$6,outputs=$7,expires=$8,
       command=$9,attempts=0,lease=NULL,uncertain=false,due=now()
       WHERE id=$1 AND actor=$2 AND step=$3 AND lease IS NOT DISTINCT FROM $4::uuid
       AND (NOT $10::boolean OR expires>clock_timestamp())`,
       [run.id, run.actor, run.step, run.lease, dest, status, outputs, expires, keepCommand ? run.command : randomUUID(), requireValidChoice]);
     return changed.rowCount === 1;
+  }
+
+  async submitCinemaQuery(id:string, actor:string, data:Record<string,unknown>) {
+    const client=await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Two open forms may submit concurrently. Serialize only submissions by this actor.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['cinema.submit/'+actor]);
+      const run=await this.owned(id,actor,client);
+      let target=run.resumed_run ?? id;
+      if (!run.resumed_run && run.status==='waiting' && run.step==='query') {
+        const definition=compile(run.snapshot);
+        const form=definition.graph.nodes.get(run.step);
+        if (form?.type!=='ui.form') throw new InvalidAction('Ожидается форма');
+        const fields=this.formValues(form,data);
+        const existing=Object.keys(fields).length===1 && fields.query
+          ? (await client.query<{id:string}>(`SELECT id FROM jarvis_runs
+              WHERE actor=$1 AND workflow=$2 AND revision=$3 AND status='ready' AND step IN ('search','found')
+              AND lower(trim(outputs->'query'->>'query'))=lower(trim($4::text))
+              ORDER BY created_at DESC,id DESC LIMIT 1`,[actor,run.workflow,run.revision,fields.query])).rows[0]
+          : undefined;
+        if (existing) {
+          target=existing.id;
+          await client.query('UPDATE jarvis_runs SET resumed_run=$2 WHERE id=$1',[id,target]);
+        } else {
+          await this.advance(run,definition,form.on.submit!,fields,false,false,client);
+        }
+      }
+      await client.query('COMMIT');
+      return target;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private formValues(node:Extract<WorkflowNode,{type:'ui.form'}>,data:Record<string,unknown>) {
+    const fields: Record<string, string> = Object.create(null);
+    for (const f of node.fields) {
+      const raw = data[f.key];
+      if (typeof raw !== 'string') throw new InvalidAction('Отсутствует поле ' + f.key);
+      const value = f.trim ? raw.trim() : raw;
+      const length = Array.from(value).length;
+      if (length < (f.minLength ?? 0) || length > (f.maxLength ?? Infinity)) throw new InvalidAction('Недопустимая длина ' + f.key);
+      fields[f.key] = value;
+    }
+    return fields;
   }
 
   async act(id: string, actor: string, step: string, event: string, data: Record<string, unknown> = {}) {
@@ -129,16 +187,7 @@ export class Runner {
     const def = compile(run.snapshot);
     const node = def.graph.nodes.get(step)!;
     if (node.type === 'ui.form' && event === 'submit') {
-      const fields: Record<string, string> = Object.create(null);
-      for (const f of node.fields) {
-        const raw = data[f.key];
-        if (typeof raw !== 'string') throw new InvalidAction('Отсутствует поле ' + f.key);
-        const value = f.trim ? raw.trim() : raw;
-        const length = Array.from(value).length;
-        if (length < (f.minLength ?? 0) || length > (f.maxLength ?? Infinity)) throw new InvalidAction('Недопустимая длина ' + f.key);
-        fields[f.key] = value;
-      }
-      return this.advance(run, def, node.on.submit!, fields);
+      return this.advance(run, def, node.on.submit!, this.formValues(node,data));
     }
     if (node.type === 'ui.choice') {
       if (run.expires && run.expires.getTime() <= Date.now()) return this.advance(run, def, node.on.expired!);

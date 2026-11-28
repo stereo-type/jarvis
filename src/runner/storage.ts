@@ -35,6 +35,7 @@ export async function migrate(pool: Pool) {
       CREATE INDEX IF NOT EXISTS jarvis_work ON jarvis_runs(due) WHERE status='ready';
       ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS uncertain boolean NOT NULL DEFAULT false;
       ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+      ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS resumed_run uuid REFERENCES jarvis_runs(id);
       CREATE INDEX IF NOT EXISTS jarvis_actor_runs ON jarvis_runs(actor, workflow, created_at DESC);
       CREATE INDEX IF NOT EXISTS jarvis_expiry ON jarvis_runs(expires) WHERE status='waiting';
       CREATE TABLE IF NOT EXISTS jarvis_attempts (
@@ -58,6 +59,10 @@ export async function migrate(pool: Pool) {
         local_detail text NOT NULL DEFAULT '', refused boolean NOT NULL DEFAULT false
       );
       CREATE INDEX IF NOT EXISTS jarvis_filmobot_run_step ON jarvis_filmobot_commands(run,step);
+      ALTER TABLE jarvis_filmobot_commands ADD COLUMN IF NOT EXISTS accepted_at timestamptz;
+      CREATE TABLE IF NOT EXISTS jarvis_filmobot_routes (
+        bot text NOT NULL, peer text NOT NULL, ready boolean NOT NULL, PRIMARY KEY(bot,peer)
+      );
       CREATE TABLE IF NOT EXISTS jarvis_cinema_deliveries (
         command uuid PRIMARY KEY, run uuid NOT NULL REFERENCES jarvis_runs ON DELETE CASCADE,
         step text NOT NULL, peer text NOT NULL, digest text NOT NULL, document bytea,

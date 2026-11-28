@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialCinemaStatus, registerCinemaWebhook } from '../src/cinema/webhook.ts';
+import { cinemaWebhookSecret, initialCinemaStatus, registerCinemaWebhook } from '../src/cinema/webhook.ts';
+
+test('пустой override даёт стабильный секрет для этого бота',async()=>{
+  const config={...env,JARVIS_CINEMA_WEBHOOK_SECRET:''};
+  const secret=cinemaWebhookSecret(config);
+  assert.match(secret,/^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(secret,cinemaWebhookSecret({...config,JARVIS_BOT_TOKEN:'2000:other'}));
+  await registerCinemaWebhook(config,async(input,init)=>{
+    if(String(input).endsWith('/getWebhookInfo'))return Response.json({ok:true,result:{url:''}});
+    assert.equal(JSON.parse(String(init?.body)).secret_token,secret);
+    return Response.json({ok:true,result:true});
+  });
+});
 
 const env={JARVIS_PUBLIC_URL:'https://jarvis.example/',JARVIS_BOT_TOKEN:'1000:example',JARVIS_FILMOBOT_ID:'2000',JARVIS_CINEMA_WEBHOOK_SECRET:'0123456789abcdef'};
 

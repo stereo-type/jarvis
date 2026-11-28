@@ -21,6 +21,20 @@ export class FilmobotCommands {
     return this.env.JARVIS_CINEMA_ENABLED==='true' && Boolean(this.env.JARVIS_BOT_TOKEN && this.env.JARVIS_FILMOBOT_ID);
   }
 
+  private get route() {
+    return [this.env.JARVIS_BOT_TOKEN?.split(':')[0] ?? '', this.env.JARVIS_FILMOBOT_ID ?? ''];
+  }
+
+  async setReplyRouteReady(ready:boolean) {
+    await this.pool.query(`INSERT INTO jarvis_filmobot_routes(bot,peer,ready) VALUES($1,$2,$3)
+      ON CONFLICT(bot,peer) DO UPDATE SET ready=excluded.ready`,[...this.route,ready]);
+  }
+
+  async replyRouteReady() {
+    const result=await this.pool.query<{ready:boolean}>('SELECT ready FROM jarvis_filmobot_routes WHERE bot=$1 AND peer=$2',this.route);
+    return result.rows[0]?.ready===true;
+  }
+
   async find(command:string) {
     const {rows}=await this.pool.query<CommandRow>(`SELECT command,peer,request,reply,refused,local_detail,deadline<=now() AS expired
       FROM jarvis_filmobot_commands WHERE command=$1`,[command]);
@@ -44,10 +58,20 @@ export class FilmobotCommands {
         SET tries=tries+1,next_send=now()+interval '60 seconds' WHERE command=$1 AND reply IS NULL AND NOT refused
         AND tries<3 AND next_send<=now() AND deadline>now() RETURNING tries`,[run.command]);
       if (claim.rowCount) {
-        try { await this.send(token,row.peer,row.request,undefined,this.env.JARVIS_FILMOBOT_USERNAME); }
+        const context={run:run.id,command:run.command,op:row.request.op,peer:row.peer,attempt:claim.rows[0]!.tries};
+        let accepted=false;
+        try {
+          await this.send(token,row.peer,row.request,undefined,this.env.JARVIS_FILMOBOT_USERNAME);
+          accepted=true;
+        }
         catch (err) {
+          console.warn('Telegram не подтвердил отправку Filmobot',JSON.stringify({...context,reason:err instanceof TelegramDeliveryError?err.code:'unknown'}));
           if (err instanceof TelegramDeliveryError && err.code==='rejected' && claim.rows[0]!.tries===1)
             await this.pool.query('UPDATE jarvis_filmobot_commands SET refused=true WHERE command=$1 AND reply IS NULL',[run.command]);
+        }
+        if (accepted) {
+          await this.pool.query('UPDATE jarvis_filmobot_commands SET accepted_at=coalesce(accepted_at,now()) WHERE command=$1',[run.command]);
+          console.info('Telegram принял команду для Filmobot',JSON.stringify(context));
         }
         row=(await this.find(run.command))!;
       }

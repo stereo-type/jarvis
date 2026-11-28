@@ -1,9 +1,15 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const receiptPath = '/telegram/cinema/receipt';
 export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string};
 
 export class WebhookSetupError extends Error {}
+
+export function cinemaWebhookSecret(env:NodeJS.ProcessEnv) {
+  if (env.JARVIS_CINEMA_WEBHOOK_SECRET) return env.JARVIS_CINEMA_WEBHOOK_SECRET;
+  if (!env.JARVIS_BOT_TOKEN) return '';
+  return createHmac('sha256',env.JARVIS_BOT_TOKEN).update('jarvis/cinema/receipt/v1').digest('base64url');
+}
 
 export function initialCinemaStatus(mode:string|undefined, telegram:boolean):CinemaStatus {
   if (mode==='true') return telegram
@@ -25,7 +31,7 @@ export function checkSecret(secret: string, value: string | string[] | undefined
 // Telegram has a single update consumer per bot. An existing webhook on another URL belongs to its owner.
 export async function registerCinemaWebhook(env:NodeJS.ProcessEnv, http:typeof fetch=fetch) {
   const token = env.JARVIS_BOT_TOKEN;
-  const secret = env.JARVIS_CINEMA_WEBHOOK_SECRET;
+  const secret = cinemaWebhookSecret(env);
   const peer = env.JARVIS_FILMOBOT_ID ?? '';
   const url = URL.parse(env.JARVIS_PUBLIC_URL ?? '');
   if (!url || url.protocol!=='https:' || url.username || url.password || url.pathname!=='/' || url.search || url.hash)

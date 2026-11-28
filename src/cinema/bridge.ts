@@ -8,7 +8,7 @@ import type { CallResult } from '../runner/service-call.ts';
 const adapters = { search: searchReleases, download: downloadTorrent, send: sendTorrentDocument };
 export type CinemaAdapters = typeof adapters & {sendCommand?:typeof sendCinemaCommand};
 type Delivery = { receipt: 'stored'|'rejected'|'uncertain'|null; expired: boolean; local_failure: boolean; peer: string };
-const failure = (code: string, retryable = false): CallResult => ({ok:false, code, retryable, ambiguous:false, delay:2});
+const failure = (code: string, retryable = false): Extract<CallResult,{ok:false}> => ({ok:false, code, retryable, ambiguous:false, delay:2});
 
 export class CinemaBridge {
   private pool: Pool;
@@ -35,6 +35,7 @@ export class CinemaBridge {
     catch (error) {
       if (this.remote.available) {
         const detail=error instanceof TrackerError ? error.detail || error.message : 'Локальный поиск не получил ответ RuTor.';
+        if (!await this.remote.replyRouteReady()) return {...failure('FILMOBOT_REPLY_ROUTE_UNAVAILABLE'),detail};
         return this.remote.start(run,{op:'search',id:run.command,query:args.query,limit},detail);
       }
       if (error instanceof TrackerError) {
@@ -50,6 +51,10 @@ export class CinemaBridge {
     const {rows} = await this.pool.query<{expires:Date}>(`INSERT INTO jarvis_cinema_searches(id,actor,expires,releases)
       VALUES ($1,$2,now()+interval '30 minutes',$3) RETURNING expires`,[searchId,run.actor,JSON.stringify(releases)]);
     return {ok:true,data:{searchId,expiresAt:rows[0]!.expires.toISOString(),releases:releases.map(({infoHash,...fields})=>fields)}};
+  }
+
+  async setReplyRouteReady(ready:boolean) {
+    await this.remote.setReplyRouteReady(ready);
   }
 
   async deliver(run:CinemaRun, args: Record<string,unknown>): Promise<CinemaResult> {

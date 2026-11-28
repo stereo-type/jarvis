@@ -147,6 +147,7 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   type Exchange = {command: Command; text: string; searches: {query: string; limit: number}[];
     downloads: number; files: Record<string,string>};
   const exchanges: Exchange[] = [];
+  let firstSendView: {executor?:string; telegramAccepted?:boolean}|undefined;
   const adapters: CinemaAdapters = {
     search: async query => {
       localQueries.push(query);
@@ -161,6 +162,7 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
       const body = request.headers.get('content-type')?.includes('application/json')
         ? await request.json() : Object.fromEntries(await request.formData());
       assert.equal(String(body.chat_id), '2000');
+      if (!firstSendView) firstSendView=await pendingView();
       const result = await filmobot('command', {text: body.text});
       exchanges.push({command, ...result});
       return Response.json({ok: true, result: {message_id: exchanges.length, chat: {type: 'private', id: 2000}, text: body.text}});
@@ -196,8 +198,28 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   assert.equal((await api(empty.path)).step, 'empty');
   assert.equal(exchanges.length, 0);
 
+  await runner.cinema.setReplyRouteReady(false);
+  const blocked=await start('Webhook offline');
+  assert.equal((await api(blocked.path)).step,'failure');
+  assert.equal((await api(blocked.path+'/history'))[0].outcome,'FILMOBOT_REPLY_ROUTE_UNAVAILABLE');
+  assert.equal(exchanges.length,0);
+  await runner.cinema.setReplyRouteReady(true);
+
   const query = 'Remote Fixture';
-  const {path, id} = await start(query);
+  const drafts=await Promise.all([api('/api/runs',{}),api('/api/runs',{})]);
+  const historyBefore=await api('/api/runs');
+  for(const draft of drafts) assert.ok(!historyBefore.some((row:{id:string})=>row.id===draft.id));
+  const submitDraft=(draft:{id:string})=>api('/api/runs/'+draft.id+'/actions',{step:'query',event:'submit',data:{query}});
+  const [first,second]=await Promise.all(drafts.map(submitDraft));
+  assert.equal(second.id,first.id);
+  const id=first.id;
+  const path='/api/runs/'+id;
+  const pendingView=()=>api(path);
+  for(const draft of drafts) assert.equal((await api('/api/runs/'+draft.id)).id,id);
+  assert.equal((await api('/api/runs')).filter((row:{query:string})=>row.query===query).length,1);
+  await runner.tick();
+  assert.deepEqual([firstSendView?.executor,firstSendView?.telegramAccepted],['filmobot',false]);
+  assert.equal((await api(path)).telegramAccepted,true);
   assert.equal(exchanges.length, 1);
   const search = exchanges[0]!;
   assert.deepEqual(search.command, {op: 'search', id: search.command.id, query, limit: 5});
@@ -217,7 +239,7 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   assert.deepEqual(exchanges[1]!.command, search.command);
   assert.deepEqual(readReply(exchanges[1]!), searchReply);
   assert.deepEqual(exchanges[1]!.searches, search.searches);
-  assert.deepEqual(localQueries, ['No results', query]);
+  assert.deepEqual(localQueries, ['No results','Webhook offline', query]);
   assert.equal(await webhook(search.text), 200);
   assert.equal(await webhook(search.text), 200);
   await runner.tick();
@@ -266,4 +288,7 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   assert.equal(localDownloads, 0);
   assert.equal(documents, 0);
   assert.equal(exchanges.length, 4);
+  for(const draft of drafts) assert.equal((await submitDraft(draft)).id,id);
+  const repeat=await submitDraft(await api('/api/runs',{}));
+  assert.notEqual(repeat.id,id);
 });

@@ -9,6 +9,7 @@ const labels = {query:'Ожидает запроса',search:'Идёт поис�
 const trackerIssues = {
   AWAITING_FILMOBOT:'Ожидаем ответ Filmobot.',
   FILMOBOT_COMMAND_REJECTED:'Telegram отклонил команду для Filmobot. Проверьте ID ботов и режим общения между ботами.',
+  FILMOBOT_REPLY_ROUTE_UNAVAILABLE:'Обратный канал Telegram ещё не подключён. Проверьте состояние «Кино» на главной и повторите поиск.',
   FILMOBOT_SEARCH_NO_REPLY:'Filmobot не прислал результат. Проверьте подключение Telegram и обновление Filmobot.',
   FILMOBOT_SEARCH_UNAVAILABLE:'Filmobot тоже не смог получить выдачу RuTor.',
   RUTOR_RESET:'Соединение с RuTor оборвалось.',
@@ -104,9 +105,18 @@ function App() {
   },[]);
   useEffect(() => {
     if (!token || run) return;
-    let live=true;
-    api('runs').then(rows=>{if(live)setRecent(rows);}).catch(e=>{if(live)setError(e.message);});
-    return ()=>{live=false;};
+    let live=true,timer;
+    async function refresh() {
+      try {
+        const rows=await api('runs');
+        if(!live)return;
+        setRecent(rows);
+        if(!rows.some(row=>row.status==='ready'))return;
+      } catch(e){if(live)setError(e.message);}
+      if(live)timer=setTimeout(refresh,5000);
+    }
+    refresh();
+    return ()=>{live=false;clearTimeout(timer);};
   },[token,run?.id]);
   useEffect(()=>{
     if(!token)return;
@@ -201,7 +211,7 @@ function App() {
     <section className="recent"><h2>Последние запуски</h2>
     ${recent===null ? h`<p role="status">Загружаем историю…</p>` : !recent.length ? h`<p>Здесь появятся ваши поиски и квитанции.</p>` : recent.map(r=>h`
       <button key=${r.id} disabled=${busy} className="row" onClick=${()=>open(r.id)}>
-        <span><strong>${r.query || 'Новый поиск'}</strong><small>${new Date(r.createdAt).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</small></span>
+        <span><strong>${r.query}</strong><small>${new Date(r.createdAt).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</small></span>
         <span className="tag">${labels[r.step] ?? 'В работе'}</span></button>`)}</section>`;
   else if(run.fields) content=h`<${WorkflowForm} key=${run.id+':'+run.step} run=${run} busy=${busy} enabled=${cinemaEnabled} submit=${data=>act('submit',data)}/>`;
   else if(run.choices) content=h`<section className="panel"><h1>${run.title}</h1>
@@ -216,8 +226,11 @@ function App() {
     ${button('Журнал запуска',()=>doAction(async()=>setJournal(await api('runs/'+run.id+'/history'))),true)}</div>
     ${journal && h`<ul>${journal.map(j=>h`<li key=${j.request}>${j.operation==='searchReleases'?'Поиск раздач':j.operation} · ${outcomeText(j.outcome)}
       ${j.detail && h`<details><summary>Ответ трекера</summary>${j.detail.split('\n').map(line=>h`<p key=${line}>${line}</p>`)}</details>`}</li>`)}</ul>`}</section>`;
-  else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':run.executor==='filmobot'?'Ищем через Filmobot…':'Ищем раздачи…'}</h1><progress />
-    ${slow && h`<p>Обработка занимает больше времени. Результат можно открыть позже в истории.</p>`}</section>`;
+  else content=h`<section className="panel" role="status"><h1>${run.step==='enqueue'?'Передаём раздачу…':run.executor==='filmobot'
+    ? run.telegramAccepted?'Ждём результат от Filmobot…':'Отправляем запрос Filmobot…'
+    :'Ищем раздачи…'}</h1><progress />
+    ${run.executor==='filmobot' && h`<p>${run.telegramAccepted?'Telegram принял команду.':'Подтверждение от Telegram ещё не получено.'}</p>`}
+    ${slow && h`<p>Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
     ${run && button('На главную',home,true)}</header>${content}
     ${error && !authError && h`<p className="error" role="alert">${error}</p>`}</main>`;
