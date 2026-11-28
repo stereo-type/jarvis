@@ -54,21 +54,29 @@ function forRevision(graph: Graph, revision: number): Graph {
 
 async function setPublication(db: PoolClient, workflow: string, revision: number | null, actor: string) {
   await db.query('UPDATE jarvis_workflows SET published_revision=$2 WHERE workflow=$1', [workflow, revision]);
+  await db.query('UPDATE jarvis_workflow_templates SET activated=true WHERE workflow=$1 AND revision=$2', [workflow, revision]);
   await db.query('INSERT INTO jarvis_workflow_publications(workflow,revision,actor) VALUES($1,$2,$3)', [workflow, revision, actor]);
 }
 const cursor = z.object({ revision: z.number().int().nonnegative(), version: z.string().uuid().nullable() });
 type Row = {
-  revision: number; snapshot: Snapshot | null;
+  revision: number; latestRevision: number; snapshot: Snapshot | null;
   version: string | null; draft: Graph | null; base: number | null;
   publishedRevision: number | null; description: string;
 };
 async function lookup(db: Pool | PoolClient, workflow: string) {
   const {rows} = await db.query<Row>(`SELECT coalesce(d.revision,0) AS revision, d.snapshot, w.version, w.graph AS draft,
-    w.base_revision AS base, g.published_revision AS "publishedRevision", coalesce(g.description,'') AS description
+    w.base_revision AS base, g.published_revision AS "publishedRevision", coalesce(g.description,'') AS description,
+    coalesce((SELECT max(revision) FROM jarvis_definitions WHERE workflow=k.workflow),0) AS "latestRevision"
     FROM (VALUES ($1::text)) AS k(workflow)
-    LEFT JOIN LATERAL (SELECT revision,snapshot FROM jarvis_definitions WHERE workflow=k.workflow ORDER BY revision DESC LIMIT 1) d ON true
     LEFT JOIN jarvis_workflow_drafts w ON w.workflow=k.workflow
     LEFT JOIN jarvis_workflows g ON g.workflow=k.workflow
+    LEFT JOIN LATERAL (
+      SELECT v.revision,v.snapshot FROM jarvis_editor_definitions v WHERE v.workflow=k.workflow
+      AND (w.graph IS NULL OR v.snapshot->'graph'->>'schemaVersion'=w.graph->>'schemaVersion')
+      ORDER BY (CASE WHEN w.graph IS NULL AND v.revision=g.published_revision AND EXISTS (
+        SELECT 1 FROM jarvis_workflow_templates t WHERE t.workflow=v.workflow AND t.activated
+      ) THEN 1 ELSE 0 END) DESC, v.revision DESC LIMIT 1
+    ) d ON true
     WHERE d.revision IS NOT NULL OR w.version IS NOT NULL`, [workflow]);
   return rows[0];
 }
@@ -104,7 +112,7 @@ export class WorkflowEditor {
 
   async list() {
     return (await this.pool.query(`WITH latest AS (SELECT DISTINCT ON (workflow) workflow,revision,snapshot
-      FROM jarvis_definitions ORDER BY workflow, revision DESC)
+      FROM jarvis_editor_definitions ORDER BY workflow, revision DESC)
       SELECT workflow AS id, coalesce(revision,0) AS revision, coalesce(w.graph,d.snapshot->'graph')->>'title' AS title,
         coalesce(g.description,'') AS description, g.published_revision AS "publishedRevision", w.graph IS NOT NULL AS "hasDraft",
         CASE WHEN g.published_revision IS NOT NULL THEN 'published' WHEN revision IS NULL THEN 'draft' ELSE 'unpublished' END AS status
@@ -171,8 +179,9 @@ export class WorkflowEditor {
       return {revision,graph:rows[0].snapshot.graph,description:rows[0].snapshot.description ?? ''};
     }
     const {rows} = await this.pool.query(`SELECT revision,snapshot->'graph'->>'title' AS title,
-      coalesce(snapshot->>'description','') AS description, coalesce(revision=published_revision,false) AS active
-      FROM jarvis_definitions JOIN jarvis_workflows USING(workflow) WHERE workflow=$1 ORDER BY revision DESC`,[workflow]);
+      coalesce(snapshot->>'description','') AS description, coalesce(revision=published_revision,false) AS active,
+      EXISTS (SELECT 1 FROM jarvis_workflow_templates t WHERE t.workflow=d.workflow AND t.revision=d.revision AND NOT t.activated) AS prepared
+      FROM jarvis_definitions d JOIN jarvis_workflows USING(workflow) WHERE workflow=$1 ORDER BY revision DESC`,[workflow]);
     return rows;
   }
 
@@ -201,7 +210,7 @@ export class WorkflowEditor {
     const graph=importQueue(raw);
     const row=await lookup(this.pool,graph.id);
     if(row && (row.draft??row.snapshot?.graph)?.schemaVersion!==graph.schemaVersion)throw new HttpError(409,'ID занят другим workflow.');
-    return {...document(row??{revision:0,snapshot:null,version:null,draft:graph,base:null,publishedRevision:null,description:''}, this.registry),
+    return {...document(row??{revision:0,latestRevision:0,snapshot:null,version:null,draft:graph,base:null,publishedRevision:null,description:''}, this.registry),
       graph:{...graph,revision:row?.revision??0}};
   }
 
@@ -214,7 +223,7 @@ export class WorkflowEditor {
     return this.edit(async client => {
       const existing=await lookup(client,workflow);
       if(!existing && (!graph || graph.schemaVersion!=='jarvis.n8n/v1'))throw new HttpError(404,'Workflow не найден.');
-      const row=existing??{revision:0,snapshot:null,version:null,draft:null,base:null,publishedRevision:null,description:''};
+      const row=existing??{revision:0,latestRevision:0,snapshot:null,version:null,draft:null,base:null,publishedRevision:null,description:''};
       await client.query('INSERT INTO jarvis_workflows(workflow) VALUES($1) ON CONFLICT DO NOTHING',[workflow]);
       const format=(row.draft??row.snapshot?.graph)?.schemaVersion;
       if(graph && format && format!==graph.schemaVersion)throw new HttpError(400,'Формат workflow изменён.');
@@ -227,7 +236,7 @@ export class WorkflowEditor {
       } else {
         if (!row.draft) throw new HttpError(409,'Сохранённого черновика нет.');
         if (action === 'publish') {
-          const revision = row.revision + 1;
+          const revision = row.latestRevision + 1;
           const snapshot = checkedSnapshot({
             ...row.snapshot, description:row.description, graph:forRevision(row.draft,revision),
           },workflow,this.registry);
@@ -236,7 +245,7 @@ export class WorkflowEditor {
         }
         await client.query('DELETE FROM jarvis_workflow_drafts WHERE workflow=$1',[workflow]);
         if (action==='discard') {
-          if (row.revision===0) await client.query('DELETE FROM jarvis_workflows WHERE workflow=$1',[workflow]);
+          if (row.latestRevision===0) await client.query('DELETE FROM jarvis_workflows WHERE workflow=$1',[workflow]);
           else await client.query('UPDATE jarvis_workflows SET description=$2 WHERE workflow=$1',[workflow,row.snapshot?.description ?? '']);
         }
       }

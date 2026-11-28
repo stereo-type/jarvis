@@ -1,0 +1,1223 @@
+{
+  "schemaVersion": "jarvis.workflow/v2",
+  "id": "cinema.search-and-download",
+  "title": "Кино",
+  "entry": "query",
+  "triggers": [
+    {
+      "id": "manual",
+      "type": "manual"
+    }
+  ],
+  "nodes": [
+    {
+      "nodeId": "query",
+      "type": "ui.form",
+      "version": 1,
+      "position": [
+        0,
+        0
+      ],
+      "config": {
+        "title": "Найти фильм",
+        "fields": [
+          {
+            "key": "query",
+            "label": "Название фильма",
+            "minLength": 1,
+            "maxLength": 200,
+            "trim": true
+          }
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "search",
+      "type": "operation.call",
+      "version": 1,
+      "position": [
+        230,
+        0
+      ],
+      "config": {
+        "provider": "rutor",
+        "operation": "tracker.search",
+        "operationVersion": 1
+      },
+      "inputs": {
+        "query": {
+          "source": "output",
+          "nodeId": "query",
+          "port": "submit",
+          "path": [
+            "query"
+          ]
+        },
+        "limit": {
+          "source": "literal",
+          "value": 5
+        },
+        "dedupe": {
+          "source": "literal",
+          "value": true
+        }
+      }
+    },
+    {
+      "nodeId": "local-snapshot",
+      "type": "data.snapshot",
+      "version": 1,
+      "position": [
+        460,
+        -180
+      ],
+      "config": {
+        "source": "local",
+        "itemSchema": {
+          "type": "object",
+          "properties": {
+            "releaseId": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string"
+            },
+            "seeds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "leeches": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "infoHash": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "releaseId",
+            "title",
+            "size",
+            "seeds",
+            "leeches",
+            "infoHash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {
+        "items": {
+          "source": "output",
+          "nodeId": "search",
+          "port": "found",
+          "path": [
+            "items"
+          ]
+        },
+        "expiresAt": {
+          "source": "output",
+          "nodeId": "search",
+          "port": "found",
+          "path": [
+            "expiresAt"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "empty",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        460,
+        -360
+      ],
+      "config": {
+        "title": "Ничего не найдено",
+        "message": "Попробуй другое название или добавь год."
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "fallback-mode",
+      "type": "operation.call",
+      "version": 1,
+      "position": [
+        460,
+        140
+      ],
+      "config": {
+        "provider": "filmobot",
+        "operation": "filmobot.available",
+        "operationVersion": 1
+      },
+      "inputs": {},
+      "connectionId": "telegram-family"
+    },
+    {
+      "nodeId": "fallback",
+      "type": "flow.condition",
+      "version": 1,
+      "position": [
+        690,
+        140
+      ],
+      "config": {},
+      "inputs": {
+        "value": {
+          "source": "output",
+          "nodeId": "fallback-mode",
+          "port": "status",
+          "path": [
+            "value"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "remote-search",
+      "type": "operation.call",
+      "version": 1,
+      "position": [
+        920,
+        140
+      ],
+      "config": {
+        "provider": "filmobot",
+        "operation": "filmobot.search",
+        "operationVersion": 1
+      },
+      "inputs": {
+        "query": {
+          "source": "output",
+          "nodeId": "query",
+          "port": "submit",
+          "path": [
+            "query"
+          ]
+        },
+        "limit": {
+          "source": "literal",
+          "value": 5
+        }
+      },
+      "connectionId": "telegram-family"
+    },
+    {
+      "nodeId": "wait-search",
+      "type": "wait.reply",
+      "version": 1,
+      "position": [
+        1150,
+        140
+      ],
+      "config": {
+        "event": "filmobot.search.reply",
+        "timeoutMs": 300000,
+        "lateReply": "resume",
+        "outcomes": {
+          "found": {
+            "title": "Найдены раздачи",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "releaseId": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "string"
+                      },
+                      "seeds": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "leeches": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "releaseId",
+                      "title",
+                      "size",
+                      "seeds",
+                      "leeches"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "expiresAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "searchId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "peer": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "items",
+                "expiresAt",
+                "searchId",
+                "peer"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "empty": {
+            "title": "Пусто",
+            "schema": {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "error": {
+            "title": "Ошибка поиска",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "inputs": {
+        "correlationId": {
+          "source": "output",
+          "nodeId": "remote-search",
+          "port": "queued",
+          "path": [
+            "correlationId"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "remote-snapshot",
+      "type": "data.snapshot",
+      "version": 1,
+      "position": [
+        1380,
+        140
+      ],
+      "config": {
+        "source": "remote",
+        "itemSchema": {
+          "type": "object",
+          "properties": {
+            "releaseId": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string"
+            },
+            "seeds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "leeches": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "releaseId",
+            "title",
+            "size",
+            "seeds",
+            "leeches"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {
+        "items": {
+          "source": "output",
+          "nodeId": "wait-search",
+          "port": "found",
+          "path": [
+            "items"
+          ]
+        },
+        "expiresAt": {
+          "source": "output",
+          "nodeId": "wait-search",
+          "port": "found",
+          "path": [
+            "expiresAt"
+          ]
+        },
+        "searchId": {
+          "source": "output",
+          "nodeId": "wait-search",
+          "port": "found",
+          "path": [
+            "searchId"
+          ]
+        },
+        "peer": {
+          "source": "output",
+          "nodeId": "wait-search",
+          "port": "found",
+          "path": [
+            "peer"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "search-failure",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        920,
+        400
+      ],
+      "config": {
+        "title": "Не удалось выполнить поиск",
+        "message": "Подробности доступны в журнале запуска."
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "search-timeout",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        1150,
+        400
+      ],
+      "config": {
+        "title": "Filmobot не ответил",
+        "message": "Если ответ придёт позже, результат появится в этом запуске."
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "selection",
+      "type": "flow.merge",
+      "version": 1,
+      "position": [
+        1610,
+        -60
+      ],
+      "config": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "expiresAt",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "choose",
+      "type": "ui.choice",
+      "version": 1,
+      "position": [
+        1840,
+        -60
+      ],
+      "config": {
+        "title": "Выберите раздачу"
+      },
+      "inputs": {
+        "snapshotId": {
+          "source": "output",
+          "nodeId": "selection",
+          "port": "merged",
+          "path": [
+            "snapshotId"
+          ]
+        },
+        "expiresAt": {
+          "source": "output",
+          "nodeId": "selection",
+          "port": "merged",
+          "path": [
+            "expiresAt"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "cancelled",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        2080,
+        -460
+      ],
+      "config": {
+        "title": "Выбор отменён"
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "expired",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        2080,
+        -270
+      ],
+      "config": {
+        "title": "Время выбора истекло",
+        "message": "Запусти новый поиск."
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "selection-error",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        2080,
+        290
+      ],
+      "config": {
+        "title": "Раздача недоступна",
+        "message": "Запусти новый поиск."
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "source",
+      "type": "flow.switch",
+      "version": 1,
+      "position": [
+        2080,
+        -60
+      ],
+      "config": {
+        "cases": [
+          {
+            "port": "local",
+            "equals": "local"
+          },
+          {
+            "port": "remote",
+            "equals": "remote"
+          }
+        ]
+      },
+      "inputs": {
+        "value": {
+          "source": "output",
+          "nodeId": "selection",
+          "port": "merged",
+          "path": [
+            "source"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "fetch",
+      "type": "operation.call",
+      "version": 1,
+      "position": [
+        2310,
+        -220
+      ],
+      "config": {
+        "provider": "rutor",
+        "operation": "tracker.fetchTorrent",
+        "operationVersion": 1
+      },
+      "inputs": {
+        "snapshotId": {
+          "source": "output",
+          "nodeId": "choose",
+          "port": "select",
+          "path": [
+            "snapshotId"
+          ]
+        },
+        "releaseId": {
+          "source": "output",
+          "nodeId": "choose",
+          "port": "select",
+          "path": [
+            "value"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "send",
+      "type": "operation.call",
+      "version": 1,
+      "position": [
+        2540,
+        -220
+      ],
+      "config": {
+        "provider": "telegram",
+        "operation": "telegram.sendDocument",
+        "operationVersion": 1
+      },
+      "inputs": {
+        "artifactRef": {
+          "source": "output",
+          "nodeId": "fetch",
+          "port": "fetched",
+          "path": [
+            "artifactRef"
+          ]
+        }
+      },
+      "connectionId": "telegram-family"
+    },
+    {
+      "nodeId": "remote-select",
+      "type": "operation.call",
+      "version": 1,
+      "position": [
+        2540,
+        50
+      ],
+      "config": {
+        "provider": "filmobot",
+        "operation": "filmobot.select",
+        "operationVersion": 1
+      },
+      "inputs": {
+        "snapshotId": {
+          "source": "output",
+          "nodeId": "choose",
+          "port": "select",
+          "path": [
+            "snapshotId"
+          ]
+        },
+        "releaseId": {
+          "source": "output",
+          "nodeId": "choose",
+          "port": "select",
+          "path": [
+            "value"
+          ]
+        }
+      },
+      "connectionId": "telegram-family"
+    },
+    {
+      "nodeId": "delivery",
+      "type": "flow.merge",
+      "version": 1,
+      "position": [
+        2770,
+        -60
+      ],
+      "config": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "correlationId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "correlationId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "wait-delivery",
+      "type": "wait.reply",
+      "version": 1,
+      "position": [
+        3000,
+        -60
+      ],
+      "config": {
+        "event": "filmobot.delivery.reply",
+        "timeoutMs": 300000,
+        "lateReply": "reconcile",
+        "outcomes": {
+          "stored": {
+            "title": "Подтверждено",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "receipt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "receipt"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rejected": {
+            "title": "Отказ",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "uncertain": {
+            "title": "Требуется сверка",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "inputs": {
+        "correlationId": {
+          "source": "output",
+          "nodeId": "delivery",
+          "port": "merged",
+          "path": [
+            "correlationId"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "submitted",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        3230,
+        -260
+      ],
+      "config": {
+        "title": "Файл передан в watch-папку",
+        "message": "Ход загрузки доступен в uTorrent."
+      },
+      "inputs": {
+        "receipt": {
+          "source": "output",
+          "nodeId": "wait-delivery",
+          "port": "stored",
+          "path": [
+            "receipt"
+          ]
+        }
+      }
+    },
+    {
+      "nodeId": "delivery-failure",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        3230,
+        -30
+      ],
+      "config": {
+        "title": "Передача завершилась ошибкой",
+        "message": "Подробности доступны в журнале запуска."
+      },
+      "inputs": {}
+    },
+    {
+      "nodeId": "uncertain",
+      "type": "ui.result",
+      "version": 1,
+      "position": [
+        3230,
+        230
+      ],
+      "config": {
+        "title": "Результат передачи неизвестен",
+        "message": "Проверь очередь uTorrent."
+      },
+      "inputs": {}
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "nodeId": "query",
+        "port": "submit"
+      },
+      "to": {
+        "nodeId": "search",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "search",
+        "port": "found"
+      },
+      "to": {
+        "nodeId": "local-snapshot",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "search",
+        "port": "empty"
+      },
+      "to": {
+        "nodeId": "empty",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "search",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "fallback-mode",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "local-snapshot",
+        "port": "saved"
+      },
+      "to": {
+        "nodeId": "selection",
+        "port": "in"
+      },
+      "inputs": {
+        "snapshotId": {
+          "source": "output",
+          "nodeId": "local-snapshot",
+          "port": "saved",
+          "path": [
+            "snapshotId"
+          ]
+        },
+        "expiresAt": {
+          "source": "output",
+          "nodeId": "local-snapshot",
+          "port": "saved",
+          "path": [
+            "expiresAt"
+          ]
+        },
+        "source": {
+          "source": "literal",
+          "value": "local"
+        }
+      }
+    },
+    {
+      "from": {
+        "nodeId": "local-snapshot",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "selection-error",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "fallback-mode",
+        "port": "status"
+      },
+      "to": {
+        "nodeId": "fallback",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "fallback",
+        "port": "yes"
+      },
+      "to": {
+        "nodeId": "remote-search",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "fallback",
+        "port": "no"
+      },
+      "to": {
+        "nodeId": "search-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote-search",
+        "port": "queued"
+      },
+      "to": {
+        "nodeId": "wait-search",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote-search",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "search-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-search",
+        "port": "found"
+      },
+      "to": {
+        "nodeId": "remote-snapshot",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-search",
+        "port": "empty"
+      },
+      "to": {
+        "nodeId": "empty",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-search",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "search-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-search",
+        "port": "timeout"
+      },
+      "to": {
+        "nodeId": "search-timeout",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote-snapshot",
+        "port": "saved"
+      },
+      "to": {
+        "nodeId": "selection",
+        "port": "in"
+      },
+      "inputs": {
+        "snapshotId": {
+          "source": "output",
+          "nodeId": "remote-snapshot",
+          "port": "saved",
+          "path": [
+            "snapshotId"
+          ]
+        },
+        "expiresAt": {
+          "source": "output",
+          "nodeId": "remote-snapshot",
+          "port": "saved",
+          "path": [
+            "expiresAt"
+          ]
+        },
+        "source": {
+          "source": "literal",
+          "value": "remote"
+        }
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote-snapshot",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "selection-error",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "selection",
+        "port": "merged"
+      },
+      "to": {
+        "nodeId": "choose",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "choose",
+        "port": "select"
+      },
+      "to": {
+        "nodeId": "source",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "choose",
+        "port": "cancel"
+      },
+      "to": {
+        "nodeId": "cancelled",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "choose",
+        "port": "expired"
+      },
+      "to": {
+        "nodeId": "expired",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "choose",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "selection-error",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "source",
+        "port": "local"
+      },
+      "to": {
+        "nodeId": "fetch",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "source",
+        "port": "remote"
+      },
+      "to": {
+        "nodeId": "remote-select",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "source",
+        "port": "default"
+      },
+      "to": {
+        "nodeId": "selection-error",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "fetch",
+        "port": "fetched"
+      },
+      "to": {
+        "nodeId": "send",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "fetch",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "delivery-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "send",
+        "port": "queued"
+      },
+      "to": {
+        "nodeId": "delivery",
+        "port": "in"
+      },
+      "inputs": {
+        "correlationId": {
+          "source": "output",
+          "nodeId": "send",
+          "port": "queued",
+          "path": [
+            "correlationId"
+          ]
+        }
+      }
+    },
+    {
+      "from": {
+        "nodeId": "send",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "delivery-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote-select",
+        "port": "queued"
+      },
+      "to": {
+        "nodeId": "delivery",
+        "port": "in"
+      },
+      "inputs": {
+        "correlationId": {
+          "source": "output",
+          "nodeId": "remote-select",
+          "port": "queued",
+          "path": [
+            "correlationId"
+          ]
+        }
+      }
+    },
+    {
+      "from": {
+        "nodeId": "remote-select",
+        "port": "error"
+      },
+      "to": {
+        "nodeId": "delivery-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "delivery",
+        "port": "merged"
+      },
+      "to": {
+        "nodeId": "wait-delivery",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-delivery",
+        "port": "stored"
+      },
+      "to": {
+        "nodeId": "submitted",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-delivery",
+        "port": "rejected"
+      },
+      "to": {
+        "nodeId": "delivery-failure",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-delivery",
+        "port": "uncertain"
+      },
+      "to": {
+        "nodeId": "uncertain",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "nodeId": "wait-delivery",
+        "port": "timeout"
+      },
+      "to": {
+        "nodeId": "uncertain",
+        "port": "in"
+      }
+    }
+  ]
+}

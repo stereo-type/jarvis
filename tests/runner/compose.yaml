@@ -38,7 +38,7 @@ services:
       JARVIS_CRED_FILMOBOT__SERVICE_TOKEN: fixture
     depends_on:
       filmobot: { condition: service_healthy }
-    command: ["node", "--test", "--test-concurrency=1", "tests/runner/integration.test.ts", "tests/runner/native-cinema-local.test.ts"]
+    command: ["node", "--test", "--test-concurrency=1", "tests/runner/integration.test.ts", "tests/runner/native-cinema-local.test.ts", "tests/runner/cinema-seed.test.ts"]
 networks:
   default:
     internal: true

@@ -1,3 +1,6 @@
+import { installCinema, cinemaWorkflowId } from '../../src/cinema/install.ts';
+import { NativeCinemaLocal } from '../../src/cinema/native-local.ts';
+import { nativeLocalRegistrations } from '../../src/cinema/native-options.ts';
 import { NativeCinemaTelegram, type NativeCinemaTransferSources } from '../../src/cinema/native-telegram.ts';
 import { NativeRuntime } from '../../src/runner/native-runtime.ts';
 import type { NativeNode, NativeWorkflow } from '../../src/config/workflow-v2.ts';
@@ -612,4 +615,162 @@ test('native Telegram outbox: ожидание маршрута, ранний о
   assert.equal((await runner.view(run,actor)).step,'stored');
   assert.equal(await tick(),false);
   assert.equal(documents.length,3);
+});
+
+test('установленный граф Кино воспроизводит локальный, пустой и удалённый пути K01', {timeout:45_000}, async t=>{
+  const pool=new Pool({connectionString:process.env.DATABASE_URL});
+  t.after(()=>pool.end());
+  await migrate(pool);
+  await filmobot('consume');
+  const nativeInfo=Buffer.from(info.toString().replace('fixture.bin','workflow.ts'));
+  const nativeFile=Buffer.concat([Buffer.from('d4:info'),nativeInfo,Buffer.from('e')]);
+  const nativeHash=createHash('sha1').update(nativeInfo).digest('hex');
+  const nativeDigest=createHash('sha256').update(nativeFile).digest('hex');
+  const mirrors:string[]=[];
+  const documents:{command:string;text:string;files:number;storedDigest:string|null}[]=[];
+  const commands:{op:'search'|'select';command:string;text:string;downloads:number;files:Record<string,string>}[]=[];
+  const foundPage='<table id="index"><tr><td>date</td><td><a href="/torrent/7/a">Fixture</a>'+
+    '<a href="magnet:?xt=urn:btih:'+nativeHash+'">M</a></td><td>1 B</td>'+
+    '<td><span class="green">1</span><span class="red">0</span></td></tr></table>';
+  const search=(query:string,limit:number)=>searchReleases(query,limit,async url=>{
+    mirrors.push(new URL(String(url)).hostname);
+    if (query==='Empty') return new Response('<p>Результатов поиска 0</p><table id="index"></table>');
+    if (query==='Broken') return new Response(null,{status:503});
+    return new Response(foundPage);
+  });
+  let downloads=0;
+  const download=(id:string,sum:string)=>downloadTorrent(id,sum,async()=>{
+    downloads++;
+    return new Response(Uint8Array.from(nativeFile));
+  });
+  const local=new NativeCinemaLocal(pool,env,{search,download});
+  const transport = {
+    sendDocument: (...[bot,peer,command,sum,bytes,_,username,signal]:Parameters<typeof sendTorrentDocument>)=>
+      sendTorrentDocument(bot,peer,command,sum,bytes,async(_url,init)=>{
+        const form=init?.body as FormData;
+        const attachment=form.get('document') as File;
+        const caption=String(form.get('caption'));
+        const [,wireId,wireDigest]=caption.split(' ');
+        assert.equal(form.get('chat_id'),'2000');
+        assert.equal(wireId,command);
+        assert.equal(wireDigest,nativeDigest);
+        const response=await filmobot('send',{command:wireId,digest:wireDigest,
+          bytes:Buffer.from(await attachment.arrayBuffer()).toString('base64')});
+        documents.push({command,...response});
+        return Response.json({ok:true,result:{message_id:1,chat:{id:2000,type:'private'},caption,document:{file_id:'doc'}}});
+      },username,signal),
+    sendCommand: (...[bot,peer,command,_,username,signal]:Parameters<typeof sendCinemaCommand>)=>
+      sendCinemaCommand(bot,peer,command,async(_url,init)=>{
+        const body=init?.body as URLSearchParams;
+        const text=body.get('text');
+        assert.equal(body.get('chat_id'),'2000');
+        const response=await filmobot('command',{text});
+        commands.push({op:command.op,command:command.id,...response});
+        return Response.json({ok:true,result:{message_id:1,chat:{id:2000,type:'private'},text}});
+      },username,signal),
+  };
+  function fresh() {
+    const telegram=new NativeCinemaTelegram(pool,local,env,transport);
+    const native=new NativeRuntime(pool,{operations:[...nativeLocalRegistrations(local),...telegram.registrations()],selection:local});
+    return new Runner(pool,env,undefined,native,telegram);
+  }
+  let runner=fresh();
+  await runner.cinema.setReplyRouteReady(true);
+  const editor=new WorkflowEditor(pool,runner.native.registry);
+  const installed=await installCinema(pool,runner.native.registry);
+  const current=await editor.read(cinemaWorkflowId);
+  assert.notEqual(current.publishedRevision,installed.revision);
+  await editor.changePublication(cinemaWorkflowId,'42','publish',{publishedRevision:current.publishedRevision,revision:installed.revision});
+  const {login,webhook}=await miniApp(t,pool,runner);
+  const api=await login(42);
+  const other=await login(43);
+  const start=async(query:string)=>{
+    const run=await api('/api/workflows/'+cinemaWorkflowId+'/runs',{requestId:randomUUID()});
+    const path='/api/runs/'+run.id;
+    assert.equal(run.revision,installed.revision);
+    await api(path+'/actions',{step:'query',event:'submit',data:{query,stepId:run.stepId}});
+    return {id:run.id,path};
+  };
+  const drain=async()=>{
+    for (let attempt=0; attempt<40; attempt++) if (!await runner.tick()) return;
+    assert.fail('Native runner не дошёл до ожидания или результата.');
+  };
+  const send=()=>runner.telegram!.tick(runner.native);
+  const age=async(runId:string,kind:'event'|'ui')=>{
+    await pool.query("UPDATE jarvis_native_waits SET deadline=now()-interval '1 second' WHERE run=$1 AND kind=$2 AND status='open'",[runId,kind]);
+    await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1',[runId]);
+    await drain();
+  };
+  const select=(path:string,stepId:string,value:string)=>api(path+'/actions',{step:'choose',event:'select',data:{stepId,value}});
+
+  const localRun=await start('Local');
+  await drain();
+  const choice=await api(localRun.path);
+  assert.equal(choice.step,'choose');
+  assert.deepEqual(choice.choices,[{value:'rutor:7',label:'Fixture',details:{size:'1 B',seeds:1}}]);
+  await Promise.all([select(localRun.path,choice.stepId,'rutor:7'),select(localRun.path,choice.stepId,'rutor:7')]);
+  await drain();
+  assert.equal((await api(localRun.path)).step,'wait-delivery');
+  assert.equal(await send(),true);
+  const doc=documents[0]!;
+  assert.equal(doc.files,1);
+  assert.equal(doc.storedDigest,nativeDigest);
+  await filmobot('consume');
+  await filmobot('restart');
+  await pool.query('UPDATE jarvis_native_telegram_outbox SET next_send=now() WHERE command=$1',[doc.command]);
+  runner=fresh();
+  assert.equal(await send(),true);
+  assert.equal(documents[1]!.command,doc.command);
+  assert.equal(documents[1]!.files,0);
+  assert.equal(downloads,1);
+  await age(localRun.id,'event');
+  assert.equal((await api(localRun.path)).step,'uncertain');
+  assert.equal(await webhook(doc.text,2001),200);
+  assert.equal((await api(localRun.path)).step,'uncertain');
+  assert.equal(await webhook(doc.text),200);
+  await drain();
+  assert.equal((await api(localRun.path)).step,'submitted');
+  assert.equal((await api(localRun.path)).receipt,doc.command);
+  assert.equal(await webhook(doc.text),200);
+  assert.equal(await send(),false);
+
+  const empty=await start('Empty');
+  await drain();
+  assert.equal((await api(empty.path)).step,'empty');
+  assert.equal(await send(),false);
+  assert.equal(commands.length,0);
+
+  const remote=await start('Broken');
+  await drain();
+  assert.deepEqual(mirrors,['rutor.is','rutor.is','rutor.is','rutor.info']);
+  assert.equal((await api(remote.path)).step,'wait-search');
+  assert.equal(await send(),true);
+  assert.equal(commands[0]!.op,'search');
+  assert.equal(await webhook(commands[0]!.text),200);
+  await drain();
+  const remoteChoice=await api(remote.path);
+  assert.equal(remoteChoice.step,'choose');
+  assert.equal(remoteChoice.choices[0].value,'rutor:17');
+  await assert.rejects(other(remote.path+'/actions',{step:'choose',event:'select',data:{value:'rutor:17'}}),/404/);
+  await select(remote.path,remoteChoice.stepId,'rutor:17');
+  await drain();
+  assert.equal(await send(),true);
+  assert.equal(commands[1]!.op,'select');
+  assert.deepEqual(commands[1]!.files,{'rutor-17.torrent':digest});
+  assert.equal(await webhook(commands[1]!.text),200);
+  await drain();
+  assert.equal((await api(remote.path)).step,'submitted');
+  assert.equal(commands.length,2);
+  assert.equal(documents.length,2);
+  assert.equal(downloads,1);
+
+  const cancelled=await start('Cancellation');
+  await drain();
+  await api(cancelled.path+'/actions',{step:'choose',event:'cancel'});
+  assert.equal((await api(cancelled.path)).step,'cancelled');
+  const expired=await start('Expiry');
+  await drain();
+  await age(expired.id,'ui');
+  assert.equal((await api(expired.path)).step,'expired');
+  assert.equal(await send(),false);
 });

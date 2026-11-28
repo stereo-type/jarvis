@@ -39,6 +39,15 @@ export async function migrate(pool: Pool) {
         WHERE workflow='cinema.search-and-download' AND snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v1'
       )
       FROM jarvis_definitions GROUP BY workflow ON CONFLICT DO NOTHING;
+      CREATE TABLE IF NOT EXISTS jarvis_workflow_templates (
+        template text PRIMARY KEY, workflow text NOT NULL REFERENCES jarvis_workflows, revision integer NOT NULL,
+        activated boolean NOT NULL DEFAULT false,
+        FOREIGN KEY (workflow,revision) REFERENCES jarvis_definitions(workflow,revision)
+      );
+      CREATE OR REPLACE VIEW jarvis_editor_definitions AS
+      SELECT d.* FROM jarvis_definitions d
+      WHERE NOT EXISTS (SELECT 1 FROM jarvis_workflow_templates t
+        WHERE t.workflow=d.workflow AND t.revision=d.revision AND NOT t.activated);
       CREATE TABLE IF NOT EXISTS jarvis_workflow_publications (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, workflow text NOT NULL REFERENCES jarvis_workflows,
         actor text NOT NULL, revision integer, changed_at timestamptz NOT NULL DEFAULT now(),

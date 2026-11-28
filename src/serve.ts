@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { Pool, type PoolClient } from 'pg';
 import { Accounts, configuredAdmins } from './accounts.ts';
 import { CinemaProbe } from './cinema/probe.ts';
+import { installCinema } from './cinema/install.ts';
 import { WorkflowEditor } from './editor.ts';
 import { QueueJobs } from './n8n/jobs.ts';
 import { Runner } from './runner/engine.ts';
@@ -20,7 +21,7 @@ pool.on('error', () => console.error('Потеряно соединение с P
 try {
   await migrate(pool);
   const runner = new Runner(pool);
-  await runner.publish('examples/services/filmobot.connection.json','examples/workflows/cinema-search.json');
+  await installCinema(pool,runner.native.registry);
   const admins=configuredAdmins(process.env);
   const accounts=new Accounts(pool,auth.allowed,admins);
   await accounts.synchronizeRoles();
