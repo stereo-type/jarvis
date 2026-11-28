@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { InvalidAction, Runner, RunNotFound } from '../runner/engine.ts';
-import { browserAccess } from './web-access.ts';
+import { Accounts, WEB_SESSION_SECONDS } from '../accounts.ts';
 import { HttpError, telegramAuth } from './auth.ts';
 import type { WorkflowEditor } from '../editor.ts';
 import type { QueueJobs } from '../n8n/jobs.ts';
@@ -12,6 +12,7 @@ import type { CinemaProbe } from '../cinema/probe.ts';
 const cinema = 'cinema.search-and-download';
 const assets = new Map<string, [string, string]>([
   ['/', ['web/index.html','text/html; charset=utf-8']],
+  ['/account.js', ['web/account.js','text/javascript']],
   ['/app.js', ['web/app.js','text/javascript']],
   ['/editor.js', ['web/editor.js','text/javascript']],
   ['/editor.css', ['web/editor.css','text/css']],
@@ -38,7 +39,28 @@ function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data));
 }
 
-export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe, browser=browserAccess(process.env)) {
+const cookieName='__Host-jarvis-session';
+
+function webCookie(req:IncomingMessage) {
+  const values=(req.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(cookieName+'='));
+  return values.length===1 ? values[0]!.slice(cookieName.length+1) : '';
+}
+
+function sessionCookie(res:ServerResponse, token:string, seconds:number) {
+  res.setHeader('Set-Cookie',cookieName+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+seconds);
+}
+
+function checkBrowserWrite(req:IncomingMessage) {
+  const origin=URL.parse(req.headers.origin??'');
+  const configured=process.env.JARVIS_PUBLIC_URL;
+  if (!origin || !['http:','https:'].includes(origin.protocol) || origin.origin!==req.headers.origin ||
+      origin.host!==req.headers.host?.toLowerCase() || (configured && origin.origin!==URL.parse(configured)?.origin))
+    throw new HttpError(403,'Откройте Jarvis на его основном адресе.');
+  if (req.headers['content-type']?.split(';')[0]?.trim()!=='application/json')
+    throw new HttpError(415,'Ожидается JSON');
+}
+
+export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, accounts: Accounts, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe) {
   const action = z.object({ step:z.string().max(100), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
   return createServer(async (req,res) => {
     res.setHeader('Cache-Control','no-store');
@@ -60,14 +82,45 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         if(!await probe?.receive(update))await runner.cinema.receive(update);
         return json(res,200,{ok:true});
       }
-      if (path==='/api/web-access' && req.method==='GET') return json(res,200,browser(req).info);
       if (path === '/api/session' && req.method === 'POST') {
         const {initData} = z.object({initData:z.string()}).strict().parse(await body(req));
-        return json(res,200,{token:auth.login(initData)});
+        const token=auth.login(initData);
+        await accounts.ensureTelegram(auth.actor('Bearer '+token));
+        return json(res,200,{token});
+      }
+      if (path==='/api/login' && req.method==='POST') {
+        checkBrowserWrite(req);
+        const input=z.object({login:z.string().min(1).max(64),password:z.string().min(1).max(256)}).strict().parse(await body(req,4096));
+        const token=await accounts.passwordLogin(input.login,input.password);
+        sessionCookie(res,token,WEB_SESSION_SECONDS);
+        return json(res,200,{ok:true});
+      }
+      if (path==='/api/logout' && req.method==='POST') {
+        checkBrowserWrite(req);
+        await accounts.logout(webCookie(req));
+        sessionCookie(res,'',0);
+        return json(res,200,{ok:true});
       }
       if (!path.startsWith('/api/')) throw new HttpError(404,'Страница не найдена');
-      const actor=req.headers.authorization==='Jarvis-Web'?browser(req).actor:auth.actor(req.headers.authorization);
-      if (!actor) throw new HttpError(401,'Откройте приложение из Telegram.');
+      const bearer=req.headers.authorization;
+      if (bearer===undefined && req.method!=='GET') checkBrowserWrite(req);
+      const actor=bearer!==undefined?auth.actor(bearer):await accounts.webActor(webCookie(req));
+      const canEdit=admins.has(actor);
+      if (path==='/api/me' && req.method==='GET') {
+        if (bearer!==undefined) await accounts.ensureTelegram(actor);
+        return json(res,200,{telegramUserId:actor,role:canEdit?'admin':'user',canEdit,
+          ...(!canEdit && {reason:admins.size?'user_not_admin':'admins_not_configured'})});
+      }
+      const adminRoutes=['/api/users','/api/cinema/ping','/api/workflows'];
+      if (!canEdit && adminRoutes.some(prefix=>path===prefix || path.startsWith(prefix+'/')))
+        throw new HttpError(403,'Доступно только администратору Jarvis.');
+      if (path==='/api/users' && req.method==='GET') return json(res,200,await accounts.list());
+      const passwordRoute=/^\/api\/users\/([1-9][0-9]*)\/password$/.exec(path);
+      if (passwordRoute && req.method==='POST') {
+        const {password}=z.object({password:z.string().min(12).max(128)}).strict().parse(await body(req,2048));
+        await accounts.setPassword(passwordRoute[1]!,password);
+        return json(res,200,{ok:true});
+      }
       if(probe && path==='/api/cinema/ping' && req.method==='POST') {
         z.object({}).strict().parse(await body(req));
         const id=await probe.start(actor);
@@ -80,15 +133,7 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         if(!report)throw new HttpError(404,'Проверка не найдена.');
         return json(res,200,report);
       }
-      if (path === '/api/me' && req.method === 'GET') {
-        const canEdit=admins.has(actor);
-        return json(res,200,{
-          telegramUserId:actor, canEdit,
-          ...(!canEdit && {reason:admins.size ? 'user_not_admin' : 'admins_not_configured'}),
-        });
-      }
       if (path === '/api/workflows' || path.startsWith('/api/workflows/')) {
-        if (!admins.has(actor)) throw new HttpError(403,'Редактор доступен администраторам Jarvis.');
         if (path === '/api/workflows' && req.method === 'GET') return json(res,200,await editor.list());
         if (path === '/api/workflows/import-n8n' && req.method === 'POST') {
           return json(res,200,{...await editor.import(await body(req,524288)),liveEnabled:jobs.liveEnabled});

@@ -25,6 +25,7 @@ export function telegramAuth(botToken: string, whitelist: string, now = () => Ma
     return createHmac('sha256',sessionKey).update(payload).digest();
   }
   return {
+    allowed: allowed as ReadonlySet<string>,
     login(raw: string) {
       const fields = new URLSearchParams(raw);
       if (new Set(fields.keys()).size !== fields.size) unauthorized();

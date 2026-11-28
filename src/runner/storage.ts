@@ -6,6 +6,22 @@ export async function migrate(pool: Pool) {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(68131001)');
     await client.query(`
+      CREATE TABLE IF NOT EXISTS jarvis_accounts (
+        actor text PRIMARY KEY, role text NOT NULL CHECK (role IN ('admin','user')), password_salt bytea, password_hash bytea,
+        password_role text CHECK (password_role IN ('admin','user')),
+        CHECK (password_role IS NULL OR password_role=role),
+        CHECK (num_nonnulls(password_salt,password_hash,password_role) IN (0,3))
+      );
+      CREATE TABLE IF NOT EXISTS jarvis_web_sessions (
+        digest bytea PRIMARY KEY, actor text NOT NULL REFERENCES jarvis_accounts ON DELETE CASCADE,
+        role text NOT NULL CHECK (role IN ('admin','user')), expires timestamptz NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS jarvis_web_sessions_actor ON jarvis_web_sessions(actor);
+      CREATE INDEX IF NOT EXISTS jarvis_web_sessions_expiry ON jarvis_web_sessions(expires);
+      CREATE TABLE IF NOT EXISTS jarvis_login_limits (
+        bucket integer PRIMARY KEY CHECK (bucket BETWEEN 0 AND 256),
+        window_start timestamptz NOT NULL, attempts integer NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS jarvis_definitions (
         workflow text NOT NULL, revision integer NOT NULL, snapshot jsonb NOT NULL,
         PRIMARY KEY (workflow, revision)

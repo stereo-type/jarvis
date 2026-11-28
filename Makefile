@@ -32,7 +32,7 @@ test-miniapp: dev-image
 .PHONY: test-deploy
 test-deploy:
 	@set -eu; project="jarvis-ubuntu-smoke-$$$$"; \
-	export JARVIS_BOT_TOKEN=1000:fixture JARVIS_ALLOWED_USER_IDS=42 JARVIS_ADMIN_USER_IDS='' JARVIS_DB_PASSWORD=fixture JARVIS_PORT=0; \
+	export JARVIS_BOT_TOKEN=1000:fixture JARVIS_ALLOWED_USER_IDS=42,43 JARVIS_TELEGRAM_ADMIN_ID=43 JARVIS_ADMIN_USER_IDS='' JARVIS_PUBLIC_URL=http://localhost:8080 JARVIS_DB_PASSWORD=fixture JARVIS_PORT=0; \
 	export JARVIS_PROXY_NETWORK=fixture-ingress; \
 	docker compose --env-file .env.example -p "$$project" -f compose.yaml -f compose.proxy.yaml config --quiet; \
 	stack() { docker compose --env-file .env.example -p "$$project" -f compose.yaml -f tests/miniapp/standalone.yaml "$$@"; }; \
@@ -43,12 +43,19 @@ test-deploy:
 .PHONY: test-editor
 test-editor: dev-image
 	@set -eu; project="jarvis-editor-$$$$"; \
-	export JARVIS_BOT_TOKEN=1000:fixture JARVIS_ALLOWED_USER_IDS=42,43 JARVIS_ADMIN_USER_IDS=42 JARVIS_DB_PASSWORD=fixture JARVIS_PORT=0; \
+	export JARVIS_BOT_TOKEN=1000:fixture JARVIS_ALLOWED_USER_IDS=42,43 JARVIS_TELEGRAM_ADMIN_ID='' JARVIS_ADMIN_USER_IDS=42 JARVIS_PUBLIC_URL=http://app:8080 JARVIS_DB_PASSWORD=fixture JARVIS_PORT=0; \
 	stack() { docker compose --env-file .env.example -p "$$project" -f compose.yaml -f tests/miniapp/editor.yaml "$$@"; }; \
 	trap 'stack down -v' EXIT; \
 	stack up --build --abort-on-container-exit --exit-code-from tests tests
 
 include Makefile.n8n
+
+.PHONY: create-admin reset-admin
+create-admin:
+	@docker compose exec -T app node src/admin-user.ts create
+
+reset-admin:
+	@docker compose exec -T app node src/admin-user.ts reset
 
 # Read-only live check with the same Node runtime and RuTor adapter as the worker.
 .PHONY: check-cinema-search

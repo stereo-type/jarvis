@@ -1,9 +1,9 @@
 import htm from '/htm.js';
 import { WorkflowEditor } from '/editor.js';
+import { Access, UserDirectory } from '/account.js';
 const h = htm.bind(React.createElement);
 const {useState,useEffect,useRef} = React;
 const tg = window.Telegram?.WebApp;
-const launch = 'https://t.me/assitant_ai_bot/JarvisApp';
 const labels = {query:'Ожидает запроса',search:'Идёт поиск',found:'Идёт поиск',choose:'Выбор раздачи',enqueue:'Передаётся',submitted:'Передано',empty:'Ничего не найдено',cancelled:'Отменено',expired:'Выбор истёк',uncertain:'Требует сверки',failure:'Ошибка'};
 
 const trackerIssues = {
@@ -99,66 +99,23 @@ function ConnectionCheck({api}) {
       ${error && h`<p role="alert">${error}</p>`}</section>`;
 }
 
-function App() {
-  const [token,setToken] = useState('');
-  const [webAccess,setWebAccess] = useState(null);
-  const [authError,setAuthError] = useState('');
+function App({profile, api, logout}) {
+  const [page,setPage] = useState('home');
   const [error,setError] = useState('');
   const [run,setRun] = useState(null);
   const [recent,setRecent] = useState(null);
   const [cinema,setCinema]=useState(null);
   const cinemaEnabled=cinema?.enabled;
-  const [canEdit,setCanEdit]=useState(false);
-  const [editing,setEditing]=useState(false);
+  const admin=profile.role==='admin';
+  const editing=page==='editor';
   const [busy,setBusy] = useState(false);
   const [journal,setJournal] = useState(null);
   const [expired,setExpired] = useState(false);
   const [slow,setSlow] = useState(false);
   const lock = useRef(false);
 
-  async function api(path, data) {
-    const headers = token ? {Authorization:token==='Jarvis-Web'?token:'Bearer '+token} : {};
-    const init = {headers};
-    if (data !== undefined) {
-      headers['Content-Type']='application/json';
-      init.method='POST';
-      init.body=JSON.stringify(data);
-    }
-    const res = await fetch('/api/'+path,init);
-    const result = await res.json().catch(()=>null);
-    if (!res.ok) {
-      const message=result?.error ?? 'Ошибка запроса';
-      if (res.status === 401 || (res.status === 403 && !path.startsWith('workflows'))) setAuthError(message);
-      throw new Error('HTTP '+res.status+' · '+message);
-    }
-    if(result===null)throw new Error('Сервер вернул некорректный ответ.');
-    return result;
-  }
   useEffect(() => {
-    tg?.ready(); tg?.expand();
-    const theme = () => { document.documentElement.dataset.theme=tg?.colorScheme ?? 'dark'; };
-    theme(); tg?.onEvent('themeChanged',theme);
-    if (!tg?.initData) {
-      api('web-access').then(info=>{
-        setWebAccess(info);
-        if (info.canEnter) setToken('Jarvis-Web');
-        else setAuthError('Откройте приложение из Telegram.');
-      }).catch(e=>setAuthError(e.message));
-    }
-    else {
-      const launchHash = new URLSearchParams(tg.initData).get('hash');
-      let cached;
-      try { cached=JSON.parse(sessionStorage.getItem('jarvis.session')); } catch {}
-      if(launchHash && cached?.hash===launchHash && cached.until>Date.now()) setToken(cached.token);
-      else api('session',{initData:tg.initData}).then(r=>{
-        try { sessionStorage.setItem('jarvis.session',JSON.stringify({hash:launchHash,token:r.token,until:Date.now()+3590000})); } catch {}
-        setToken(r.token);
-      }).catch(e=>setAuthError(e.message));
-    }
-    return () => tg?.offEvent('themeChanged',theme);
-  },[]);
-  useEffect(() => {
-    if (!token || run) return;
+    if (page!=='cinema' || run) return;
     let live=true,timer;
     async function refresh() {
       try {
@@ -171,9 +128,9 @@ function App() {
     }
     refresh();
     return ()=>{live=false;clearTimeout(timer);};
-  },[token,run?.id]);
+  },[page,run?.id,api]);
   useEffect(()=>{
-    if(!token)return;
+    if(page!=='cinema')return;
     let live=true,timer;
     async function check(){
       let status;
@@ -185,14 +142,7 @@ function App() {
     }
     check();
     return ()=>{live=false;clearTimeout(timer);};
-  },[token]);
-  useEffect(()=>{
-    if(!token || run || editing)return;
-    let live=true;
-    api('me').then(profile=>{if(live)setCanEdit(profile.canEdit===true);})
-      .catch(()=>{if(live)setCanEdit(false);});
-    return ()=>{live=false;};
-  },[token,run?.id,editing]);
+  },[page,api]);
   useEffect(() => {
     if (!run || run.status!=='ready') return;
     let live=true, timer;
@@ -207,7 +157,7 @@ function App() {
     }
     timer=setTimeout(poll,250);
     return ()=>{live=false;clearTimeout(timer);};
-  },[run?.id,run?.status,token]);
+  },[run?.id,run?.status,api]);
 
   useEffect(()=>{
     setSlow(false);
@@ -233,15 +183,15 @@ function App() {
     return ()=>{live=false;clearTimeout(timer);};
   },[run?.id,run?.step,run?.expiresAt]);
 
-  function home() {
-    setRun(null); setJournal(null); setError(''); setRecent(null);
+  function navigate(next) {
+    setRun(null); setJournal(null); setError(''); setRecent(null); setPage(next);
   }
   useEffect(()=>{
-    if(!tg?.BackButton || !run) return;
-    const back=()=>{if(!lock.current)home();};
+    if(!tg?.initData || !tg.BackButton || page==='home' || editing) return;
+    const back=()=>{if(!lock.current)navigate(run?'cinema':'home');};
     tg.BackButton.show(); tg.BackButton.onClick(back);
     return ()=>{tg.BackButton.offClick(back);tg.BackButton.hide();};
-  },[run?.id]);
+  },[run?.id,page]);
 
   async function doAction(fn) {
     if(lock.current)return;
@@ -252,23 +202,23 @@ function App() {
   const open = id => doAction(async()=>{setRun(await api(id?'runs/'+id:'runs',id?undefined:{}));setJournal(null);});
   const act = (event,data={}) => doAction(async()=>setRun(await api('runs/'+run.id+'/actions',{step:run.step,event,data})));
   const button = (text,fn,secondary=false)=>h`<button disabled=${busy} className=${secondary?'secondary':'primary'} onClick=${fn}>${text}</button>`;
-  const check=h`<${ConnectionCheck} api=${api}/>`;
-  const connection=webAccess && h`<details className="web-connection"><summary>IP для проверки доступа · ${webAccess.clientIp??'не определён'}</summary>
-    <p>Адрес соединения с Jarvis · ${webAccess.peerIp??'не определён'}</p>
-    ${webAccess.forwarded.length>0 && h`<p>X-Forwarded-For от прокси · ${webAccess.forwarded.join(' → ')}</p>`}
-    ${webAccess.realIp && h`<p>X-Real-IP от прокси · ${webAccess.realIp}</p>`}
-    <p>${webAccess.trustedProxy?'Jarvis проверяет IP по цепочке доверенных прокси.':'Для доступа Jarvis использует адрес соединения.'}</p></details>`;
+  const check=admin && h`<${ConnectionCheck} api=${api}/>`;
   let content;
-  if(authError) content=h`<section className="panel"><h1>Доступ к Jarvis</h1><p role="alert">${authError}</p><a className="primary" href=${launch}>Открыть в Telegram</a></section>`;
-  else if(!token) content=h`<p role="status">Проверяем доступ…</p>`;
-  else if(editing) content=h`<${WorkflowEditor} api=${api} leave=${()=>setEditing(false)} telegram=${tg}/>`;
+  if(admin && editing) content=h`<${WorkflowEditor} api=${api} leave=${()=>navigate('home')} telegram=${tg?.initData?tg:null}/>`;
+  else if(admin && page==='users') content=h`<${UserDirectory} api=${api}/>`;
+  else if(page==='home') content=h`<section className="feature">
+      <div className="feature-copy"><h1>Кино</h1><p>Поиск фильмов и передача раздач в uTorrent.</p>
+      <button className="primary cinema-entry" onClick=${()=>navigate('cinema')}>Открыть Кино</button></div>
+      <img className="robot" src="/robot.jpg" alt="" /></section>
+    ${check}
+    ${admin && h`<button className="editor-entry" onClick=${()=>navigate('editor')}><span aria-hidden="true">⑂</span><strong>Редактор workflow</strong><b aria-hidden="true">→</b></button>
+      <button className="editor-entry" onClick=${()=>navigate('users')}><strong>Пользователи</strong><b aria-hidden="true">→</b></button>`}`;
   else if(!run) content=h`<section className="feature">
       <div className="feature-copy"><h1>Кино</h1><p>${!cinema?'Проверяем доступность поиска…':cinema.canSend?'Найти фильм и передать раздачу в uTorrent.':cinemaEnabled?'Поиск раздач по названию фильма.':'Поиск недоступен.'}</p>
       <button className="primary" disabled=${busy || !cinemaEnabled} onClick=${()=>open()}>Найти фильм</button></div>
       <img className="robot" src="/robot.jpg" alt="" /></section>
     ${cinema?.message && h`<p className="cinema-status" role="status">${cinema.message}</p>`}
     ${check}
-    ${canEdit && h`<button className="editor-entry" onClick=${()=>setEditing(true)}><span aria-hidden="true">⑂</span><strong>Редактор workflow</strong><b aria-hidden="true">→</b></button>`}
     <section className="recent"><h2>Последние запуски</h2>
     ${recent===null ? h`<p role="status">Загружаем историю…</p>` : !recent.length ? h`<p>Здесь появятся ваши поиски и квитанции.</p>` : recent.map(r=>h`
       <button key=${r.id} disabled=${busy} className="row" onClick=${()=>open(r.id)}>
@@ -295,9 +245,14 @@ function App() {
     ${run.executor==='filmobot' && h`<p>${run.queued?'Jarvis ждёт подключения до '+new Date(run.deadline).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+'. Повторно вводить название не нужно.':run.telegramAccepted?'Telegram принял команду.':'Подтверждение от Telegram ещё не получено.'}</p>`}
     ${slow && h`<p>Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
-    ${run && button('На главную',home,true)}</header>${content}
-    ${token && !authError && !editing && run && check}
-    ${!editing && !run && connection}
-    ${error && !authError && h`<p className="error" role="alert">${error}</p>`}</main>`;
+    <nav aria-label="Навигация Jarvis">
+      ${run && button('К поискам',()=>navigate('cinema'),true)}
+      ${page!=='home' && !editing && button('На главную',()=>navigate('home'),true)}
+      ${logout && !editing && button('Выйти',()=>doAction(logout),true)}
+    </nav></header>${content}
+    ${run?.status==='ready' && check}
+    ${error && h`<p className="error" role="alert">${error}</p>`}</main>`;
 }
-ReactDOM.createRoot(document.getElementById('root')).render(h`<${App}/>`);
+ReactDOM.createRoot(document.getElementById('root')).render(
+  h`<${Access} telegram=${tg} render=${(profile,api,logout)=>h`<${App} key=${profile.telegramUserId} profile=${profile} api=${api} logout=${logout}/>`}/>`
+);

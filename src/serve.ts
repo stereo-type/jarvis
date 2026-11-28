@@ -1,4 +1,5 @@
 import { Pool, type PoolClient } from 'pg';
+import { Accounts, configuredAdmins } from './accounts.ts';
 import { CinemaProbe } from './cinema/probe.ts';
 import { WorkflowEditor } from './editor.ts';
 import { QueueJobs } from './n8n/jobs.ts';
@@ -18,14 +19,15 @@ try {
   await migrate(pool);
   const runner = new Runner(pool);
   await runner.publish('examples/services/filmobot.connection.json','examples/workflows/cinema-search.json');
-  const admins = new Set((process.env.JARVIS_ADMIN_USER_IDS ?? '').split(',').map(id=>id.trim()).filter(Boolean));
-  if ([...admins].some(id=>!/^[1-9][0-9]*$/.test(id))) throw new Error('Некорректный JARVIS_ADMIN_USER_IDS');
+  const admins=configuredAdmins(process.env);
+  const accounts=new Accounts(pool,auth.allowed,admins);
+  await accounts.synchronizeRoles();
   const enabled = process.env.JARVIS_CINEMA_ENABLED === 'true';
   const telegram = enabled && process.env.JARVIS_CINEMA_TRANSPORT === 'telegram';
   let cinema = initialCinemaStatus(process.env.JARVIS_CINEMA_ENABLED, process.env.JARVIS_CINEMA_TRANSPORT==='telegram');
   const shutdown = new AbortController();
   const probe=new CinemaProbe(pool);
-  const server = miniAppServer(runner,auth,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe);
+  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.JARVIS_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe);
   server.listen(Number(process.env.PORT ?? 8080),'0.0.0.0',() => console.log('Mini App готова'));
   const inbox=async () => {
     while (telegram && !shutdown.signal.aborted) {

@@ -13,6 +13,7 @@ import { Runner } from '../../src/runner/engine.ts';
 import { migrate } from '../../src/runner/storage.ts';
 import { telegramAuth } from '../../src/telegram/auth.ts';
 import { miniAppServer } from '../../src/telegram/server.ts';
+import { Accounts } from '../../src/accounts.ts';
 import { WorkflowEditor } from '../../src/editor.ts';
 import { QueueJobs } from '../../src/n8n/jobs.ts';
 import { CinemaProbe } from '../../src/cinema/probe.ts';
@@ -33,8 +34,10 @@ async function filmobot(path:string,payload?:object) {
 }
 
 async function miniApp(t: TestContext, pool: Pool, runner: Runner, canSend = () => true, probe?:CinemaProbe) {
-  const server = miniAppServer(runner, telegramAuth(token, '42,43'), async () => {},
-    () => ({enabled: true, canSend: canSend()}), new WorkflowEditor(pool), new Set(), new QueueJobs(pool, false), secret,probe);
+  const admins=new Set(['42']);
+  const auth=telegramAuth(token,'42,43');
+  const server = miniAppServer(runner, auth, new Accounts(pool,auth.allowed,admins), async () => {},
+    () => ({enabled: true, canSend: canSend()}), new WorkflowEditor(pool), admins, new QueueJobs(pool, false), secret,probe);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
@@ -88,8 +91,8 @@ test('ручной ping из worker до разрешённого Filmobot и po
   const {id}=await api('/api/cinema/ping',{});
   assert.equal((await api('/api/cinema/ping',{})).id,id);
   const path='/api/cinema/ping/'+id;
-  await assert.rejects(other(path),/404/);
-  await assert.rejects(other('/api/cinema/ping',{}),/429/);
+  await assert.rejects(other(path),/403/);
+  await assert.rejects(other('/api/cinema/ping',{}),/403/);
   assert.equal((await api(path)).worker,'queued');
   await Promise.all([probe.run('worker'),probe.run('worker')]);
   const report=await api(path);

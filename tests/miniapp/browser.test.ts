@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { browserAccess } from '../../src/telegram/web-access.ts';
+import { Accounts } from '../../src/accounts.ts';
 import { miniAppServer } from '../../src/telegram/server.ts';
 import { telegramAuth } from '../../src/telegram/auth.ts';
 import { Runner } from '../../src/runner/engine.ts';
 import { WorkflowEditor } from '../../src/editor.ts';
 import { QueueJobs } from '../../src/n8n/jobs.ts';
-import { chromium } from 'playwright-core';
+import { chromium, type Page } from 'playwright-core';
 import { launchData } from './init-data.ts';
 
 test('Mini App → runner → Filmobot → квитанция в мобильном Chromium', {timeout:60000}, async t => {
@@ -44,6 +44,7 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   await page.getByRole('log').getByText(/Проверяем DNS/).waitFor();
   await page.getByRole('log').getByText(/TCP · ETIMEDOUT/).waitFor();
   assert.ok(reads>=2);
+  await page.getByRole('button',{name:'Открыть Кино'}).click();
   await page.getByRole('button',{name:'Найти фильм'}).click();
   await page.getByRole('searchbox').fill('Солярис');
   // Keep the pending screen open even when the fixture returns releases immediately.
@@ -69,6 +70,7 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   }
   await page.getByRole('heading',{name:'Выбери раздачу'}).waitFor();
   await page.reload();
+  await page.getByRole('button',{name:'Открыть Кино'}).click();
   await page.getByRole('button',{name:/Солярис/}).click();
   const choice=page.getByRole('button',{name:/Сиды/}).first();
   await choice.click();
@@ -79,6 +81,7 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   await page.getByRole('button',{name:'Журнал запуска'}).click();
   await page.getByText('enqueueDownload · Успешно').waitFor();
   await page.getByRole('button',{name:'На главную'}).click();
+  await page.getByRole('button',{name:'Открыть Кино'}).click();
   await page.getByRole('button',{name:/Солярис.*Передано/}).click();
   assert.equal(await receipt.textContent(),number);
   assert.equal(logins,1);
@@ -92,6 +95,8 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
   const mine=(await (await login(launchData(42))).json()).token;
   const other=(await (await login(launchData(43))).json()).token;
   const call=(path:string,token:string)=>fetch(app+path,{headers:{authorization:'Bearer '+token}});
+  assert.equal((await fetch(app+'/api/cinema/ping',{method:'POST',headers:{authorization:'Bearer '+other,'content-type':'application/json'},body:'{}'})).status,403);
+  assert.equal((await call('/api/cinema/ping/00000000-0000-4000-8000-000000000001',other)).status,403);
   const [run]=await (await call('/api/runs',mine)).json();
   assert.deepEqual(await (await call('/api/runs',other)).json(),[]);
   assert.equal((await call('/api/runs/'+run.id,other)).status,404);
@@ -101,42 +106,116 @@ test('Mini App → runner → Filmobot → квитанция в мобильн�
     body:JSON.stringify({step:'choose',event:'select',data:{value:'rutor:1'}})})).status,404);
 });
 
-test('веб-владелец и Telegram-владелец видят одну историю, участник остаётся под своим ID',async t=>{
+async function signIn(page:Page, login:string, password:string) {
+  await page.getByLabel('Логин (Telegram ID)').fill(login);
+  await page.getByLabel('Пароль',{exact:true}).fill(password);
+  await page.getByRole('button',{name:'Войти'}).click();
+  await page.getByRole('button',{name:'Открыть Кино'}).waitFor();
+}
+
+function statusInBrowser(page:Page, path:string, body?:unknown) {
+  return page.evaluate(async ({path,body}) => {
+    const response=await fetch(path,body===undefined ? {} : {
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+    });
+    return response.status;
+  },{path,body});
+}
+
+test('сайт и Telegram используют общий Telegram ID, личную историю и роли', {timeout:90000}, async t=>{
   const pool=new Pool({connectionString:process.env.DATABASE_URL});
+  t.after(()=>pool.end());
   const runner=new Runner(pool);
-  const ownerIp='203.0.113.115';
-  const env={JARVIS_PUBLIC_URL:'',JARVIS_WEB_ADMIN_IP:ownerIp,JARVIS_TRUSTED_PROXY_IPS:'127.0.0.1',
-    JARVIS_ADMIN_USER_IDS:'42',JARVIS_ALLOWED_USER_IDS:'42,43'};
-  const server=miniAppServer(runner,telegramAuth('1000:fixture','42,43'),async()=>{},()=>({enabled:true,canSend:true}),
-    new WorkflowEditor(pool),new Set(['42']),new QueueJobs(pool,false),'',undefined,req=>browserAccess(env)(req));
+  const admins=new Set(['42']);
+  const accounts=new Accounts(pool,new Set(['42','43']),admins);
+  const password=await accounts.bootstrap('42');
+  await assert.rejects(accounts.bootstrap('42'),{status:409});
+  const server=miniAppServer(runner,telegramAuth('1000:fixture','42,43'),accounts,async()=>{},
+    ()=>({enabled:true,canSend:true}),new WorkflowEditor(pool),admins,new QueueJobs(pool,false));
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
-  t.after(async()=>{await new Promise<void>(done=>server.close(()=>done()));await pool.end();});
+  t.after(()=>new Promise<void>(done=>server.close(()=>done())));
   const url='http://127.0.0.1:'+(server.address() as AddressInfo).port;
-  env.JARVIS_PUBLIC_URL=url;
-  const owner=await runner.start('cinema.search-and-download','42');
-  await runner.submitCinemaQuery(owner,'42',{query:'Персональный поиск'});
+  const loginResponse=await fetch(url+'/api/session',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({initData:launchData(43)})});
+  assert.equal(loginResponse.status,200);
+  const memberHeaders={authorization:'Bearer '+(await loginResponse.json()).token,'content-type':'application/json'};
+  const created=await fetch(url+'/api/runs',{method:'POST',headers:memberHeaders,body:'{}'});
+  assert.equal(created.status,201);
+  const memberRun=(await created.json()).id as string;
+  const submitted=await fetch(url+'/api/runs/'+memberRun+'/actions',{method:'POST',headers:memberHeaders,
+    body:JSON.stringify({step:'query',event:'submit',data:{query:'История участника'}})});
+  assert.equal(submitted.status,200);
+
   const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
   t.after(()=>browser.close());
-  const page=await browser.newPage({extraHTTPHeaders:{'x-forwarded-for':ownerIp}});
-  await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.abort());
-  await page.goto(url);
-  await page.getByRole('button',{name:/Персональный поиск/}).waitFor();
-  await page.getByRole('button',{name:/Редактор workflow/}).click();
-  await page.getByRole('button',{name:/На главную/}).waitFor();
+  const owner=await browser.newPage();
+  const member=await browser.newPage();
+  for(const page of [owner,member]) {
+    page.setDefaultTimeout(8000);
+    await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.fulfill({contentType:'text/javascript',body:''}));
+    await page.goto(url);
+    await page.getByRole('button',{name:'Войти'}).waitFor();
+  }
+  const legacy=await fetch(url+'/api/me',{headers:{authorization:'Jarvis-Web','x-forwarded-for':'203.0.113.115'}});
+  assert.equal(legacy.status,401);
+  await signIn(owner,'42',password);
+  assert.equal(await owner.getByRole('button',{name:'Найти фильм'}).count(),0);
+  assert.equal(await owner.getByRole('heading',{name:'Последние запуски'}).count(),0);
+  const session=(await owner.context().cookies()).find(c=>c.name==='__Host-jarvis-session');
+  assert.ok(session?.httpOnly && session.secure && session.sameSite==='Strict');
+  assert.equal(session.name,'__Host-jarvis-session');
+  assert.equal(await owner.evaluate(()=>document.cookie),'');
+  const sessionHeader={cookie:session.name+'='+session.value};
+  assert.equal((await fetch(url+'/api/logout',{method:'POST',
+    headers:{...sessionHeader,origin:'https://other.example','content-type':'application/json'},body:'{}'})).status,403);
+  assert.equal((await fetch(url+'/api/logout',{method:'POST',
+    headers:{...sessionHeader,origin:url,'content-type':'text/plain'},body:'{}'})).status,415);
+  assert.equal(await statusInBrowser(owner,'/api/me'),200);
+  await owner.getByRole('button',{name:'Проверить связь'}).waitFor();
+  await owner.getByRole('button',{name:'Редактор workflow'}).waitFor();
+  await owner.getByRole('button',{name:'Пользователи'}).click();
+  const row=owner.getByRole('listitem').filter({hasText:'43'});
+  const firstPassword='Fixture-member-password1';
+  const nextPassword='Fixture-member-password2';
+  async function setMemberPassword(value:string) {
+    await row.getByLabel('Новый пароль').fill(value);
+    const response=owner.waitForResponse(r=>r.url()===url+'/api/users/43/password' && r.request().method()==='POST');
+    await row.getByRole('button',{name:'Сохранить пароль'}).click();
+    assert.ok((await response).ok());
+    await owner.getByText('Пароль сохранён',{exact:false}).waitFor();
+  }
+  await setMemberPassword(firstPassword);
+  await signIn(member,'43',firstPassword);
+  await member.reload();
+  await member.getByRole('button',{name:'Открыть Кино'}).waitFor();
+  const privilegedButtons=/Проверить связь|Редактор workflow|Пользователи/;
+  assert.equal(await member.getByRole('button',{name:privilegedButtons}).count(),0);
+  await member.getByRole('button',{name:'Открыть Кино'}).click();
+  await member.getByRole('button',{name:/История участника/}).waitFor();
+  await member.getByRole('button',{name:'Найти фильм'}).waitFor();
+  assert.equal(await member.getByRole('button',{name:privilegedButtons}).count(),0);
+  assert.equal(await statusInBrowser(member,'/api/runs/'+memberRun+'/history'),200);
+  assert.equal(await statusInBrowser(owner,'/api/runs/'+memberRun+'/history'),404);
+  for(const path of ['/api/users','/api/workflows']) assert.equal(await statusInBrowser(member,path),403);
+  assert.equal(await statusInBrowser(member,'/api/users/43/password',{password:nextPassword}),403);
+  for(const target of ['42','999']) {
+    const status=await statusInBrowser(owner,'/api/users/'+target+'/password',{password:nextPassword});
+    assert.ok(status>=400 && status<500);
+  }
 
-  await page.setExtraHTTPHeaders({'x-forwarded-for':'198.51.100.9'});
-  const status=await page.evaluate(async()=>(await fetch('/api/runs',{headers:{authorization:'Jarvis-Web'}})).status);
-  assert.equal(status,401);
-  await page.reload();
-  await page.getByText('Откройте приложение из Telegram.').waitFor();
-  await page.getByText(/IP для проверки доступа · 198.51.100.9/).waitFor();
-
-  await page.setExtraHTTPHeaders({'x-forwarded-for':ownerIp});
-  await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.fulfill({contentType:'text/javascript',
-    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(launchData(43))+',ready(){},expand(){},onEvent(){},offEvent(){}}}'}));
-  await page.reload();
-  await page.getByRole('button',{name:'Найти фильм'}).waitFor();
-  await page.getByText('Здесь появятся ваши поиски и квитанции.').waitFor();
-  assert.equal(await page.getByRole('button',{name:/Редактор workflow|Персональный поиск/}).count(),0);
+  await setMemberPassword(nextPassword);
+  assert.equal(await statusInBrowser(member,'/api/me'),401);
+  assert.equal((await fetch(url+'/api/me',{headers:memberHeaders})).status,200);
+  const oldLogin=await fetch(url+'/api/login',{method:'POST',headers:{origin:url,'content-type':'application/json'},
+    body:JSON.stringify({login:'43',password:firstPassword})});
+  assert.equal(oldLogin.status,401);
+  await member.reload();
+  await signIn(member,'43',nextPassword);
+  const previous=(await member.context().cookies()).find(c=>c.name==='__Host-jarvis-session');
+  assert.ok(previous);
+  await member.getByRole('button',{name:'Выйти'}).click();
+  await member.getByRole('button',{name:'Войти'}).waitFor();
+  assert.equal(await statusInBrowser(member,'/api/me'),401);
+  assert.equal((await fetch(url+'/api/me',{headers:{cookie:previous.name+'='+previous.value}})).status,401);
 });

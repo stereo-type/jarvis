@@ -22,8 +22,8 @@ test('редактор на мобильном экране сохраняет �
     assert.equal((await request(route,member,data)).status,403);
   }
   assert.equal((await fetch(app+'/api/me')).status,401);
-  assert.deepEqual(await (await request('/api/me',member)).json(),{telegramUserId:'43',canEdit:false,reason:'user_not_admin'});
-  assert.deepEqual(await (await request('/api/me',owner)).json(),{telegramUserId:'42',canEdit:true});
+  assert.deepEqual(await (await request('/api/me',member)).json(),{telegramUserId:'43',role:'user',canEdit:false,reason:'user_not_admin'});
+  assert.deepEqual(await (await request('/api/me',owner)).json(),{telegramUserId:'42',role:'admin',canEdit:true});
   const cinema=await (await request('/api/cinema',owner)).json();
   assert.equal(cinema.enabled,true);
   assert.equal(cinema.canSend,false);
@@ -96,7 +96,8 @@ test('редактор на мобильном экране сохраняет �
   assert.ok('fields' in screen);assert.equal(screen.fields.length,2);
   await page.getByRole('button',{name:'На главную'}).click();
   await page.reload();
-  await page.getByRole('button',{name:/Новый поиск/}).first().click();
+  await page.getByRole('button',{name:'Открыть Кино'}).click();
+  await page.getByRole('button',{name:'Найти фильм'}).click();
   await page.getByLabel('Год выпуска').waitFor();
   assert.deepEqual(errors,[]);
 
@@ -118,6 +119,7 @@ test('сбой истории не блокирует поиск, диагнос
   await page.route('**/api/runs',route=>route.request().method()==='GET'
     ? route.fulfill({status:503,json:{error:'История недоступна'}}) : route.continue());
   await page.goto('http://app:8080');
+  await page.getByRole('button',{name:'Открыть Кино'}).click();
   await page.getByText(/История недоступна/).waitFor();
   assert.equal(await page.getByText(/Доступ к редактору|canEdit:|Telegram ID на сервере/).count(),0);
   assert.equal(await page.getByRole('button',{name:'Редактор workflow'}).count(),0);

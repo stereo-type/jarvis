@@ -9,6 +9,7 @@ services:
       PGPASSWORD: test
       JARVIS_BOT_TOKEN: 1000:fixture
       JARVIS_ALLOWED_USER_IDS: 42,43
+      JARVIS_ADMIN_USER_IDS: '42'
       JARVIS_CINEMA_ENABLED: 'true'
     depends_on:
       db: { condition: service_healthy }
@@ -43,4 +44,4 @@ services:
     depends_on:
       worker: { condition: service_healthy }
       app: { condition: service_healthy }
-    command: ["node","--test","tests/miniapp/browser.test.ts"]
+    command: ["node","--test","--test-concurrency=1","tests/miniapp/account-roles.test.ts","tests/miniapp/browser.test.ts"]
