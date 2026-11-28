@@ -127,7 +127,7 @@ export async function logAttempt(
     [request, run.id, run.step, operation, attempt, run.command, outcome]);
 }
 
-export async function finishAttempt(client: PoolClient, request: string, outcome: string): Promise<void> {
+export async function finishAttempt(client: PoolClient, request: string, outcome: string, detail?: string): Promise<void> {
   await client.query('UPDATE jarvis_attempts SET finished=clock_timestamp(),outcome=$2 WHERE request=$1',
     [request, outcome]);
 }

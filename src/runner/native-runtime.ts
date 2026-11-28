@@ -14,7 +14,7 @@ import {
   advance, compileRun, failRun, openWait, outputData, processWait, readInput, type ReadSetting,
 } from './native-transitions.ts';
 
-export type NativeOperationResult = { kind: 'output'; port: string; value: Record<string, unknown> }
+export type NativeOperationResult = { kind: 'output'; port: string; value: Record<string, unknown>; detail?: string }
   | { kind: 'retry' | 'uncertain'; code: string }
   | { kind: 'resume'; runId: string };
 
@@ -431,7 +431,7 @@ export class NativeRuntime {
           return;
         }
         await db.query('UPDATE jarvis_native_commands SET delivered_at=clock_timestamp() WHERE command=$1', [run.command]);
-        await finishAttempt(db, requestId, output.port);
+        await finishAttempt(db, requestId, output.port, result.detail?.slice(0, 1000));
         await advance(db, current, compiled, node, output, this.#options.readSetting);
         return;
       }

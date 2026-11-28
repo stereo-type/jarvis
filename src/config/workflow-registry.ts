@@ -156,7 +156,7 @@ export const builtInBlocks: readonly BlockDefinition[] = [
   { effect: 'external' }),
   builtin('data.snapshot', 'Снимок выдачи', { source: 'Источник', itemSchema: 'Схема элемента' },
     object({ source: nonEmpty, itemSchema: description({ type: string, properties: description({}) }) }),
-    description({ expiresAt: dateTime, searchId: string }, ['expiresAt']),
+    description({ expiresAt: dateTime, searchId: string, peer: string }, ['expiresAt']),
     { saved: port('Сохранено', object({ snapshotId, expiresAt: dateTime })), error: port('Ошибка', object({ code: string })) },
     { effect: 'write', retry: 'idempotent', capabilities: ['snapshot.write'], errors: ['SNAPSHOT_FAILED'] }),
   builtin('ui.choice', 'Выбор', { title: 'Заголовок' },

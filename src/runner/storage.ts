@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { nativeCinemaTables } from '../cinema/native-local.ts';
 import { migrateNative } from './native-storage.ts';
 
 export async function migrate(pool: Pool) {
@@ -114,6 +115,7 @@ export async function migrate(pool: Pool) {
       );
     `);
     await migrateNative(client);
+    await client.query(nativeCinemaTables);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

@@ -120,17 +120,21 @@ function parseResults(html: Buffer, limit: number): Release[] {
   throw new TrackerError('RUTOR_RESPONSE',"Не удалось прочитать страницу результатов RuTor.");
 }
 
-export async function searchReleases(query: string, limit: number, fetcher: typeof fetch = fetchTracker): Promise<Release[]> {
+export async function searchReleases(query: string, limit: number, fetcher: typeof fetch = fetchTracker, signal?: AbortSignal): Promise<Release[]> {
   const term = query.trim();
   if (!term || term.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 5) throw new Error("Некорректные параметры поиска.");
   // A segment of only one or two dots would be normalized by URL before sending.
   const path = "/search/0/0/100/2/" + encodeURIComponent(/^\.{1,2}$/.test(term) ? term + " " : term) + "/";
-  const request = (origin: string) => getBytes(new URL(path, origin), searchOrigins, maxSearchBytes, AbortSignal.timeout(20_000), fetcher);
+  const request = (origin: string) => {
+    const timeout = AbortSignal.timeout(20_000);
+    return getBytes(new URL(path, origin), searchOrigins, maxSearchBytes, signal ? AbortSignal.any([signal, timeout]) : timeout, fetcher);
+  };
   const diagnostics:string[]=[];
   let retryable=false;
   for (const origin of searchOrigins) {
     try { return parseResults(await request(origin),limit); }
     catch (error) {
+      signal?.throwIfAborted();
       const reason=trackerError(error);
       diagnostics.push(new URL(origin).hostname+' — '+reason.message+(reason.detail?' ('+reason.detail+')':''));
       retryable ||= reason.retryable;
@@ -221,10 +225,11 @@ function torrentInfo(data: Buffer): Buffer {
   return info;
 }
 
-export async function downloadTorrent(releaseId: string, infoHash: string, fetcher: typeof fetch = fetchTracker): Promise<Buffer> {
+export async function downloadTorrent(releaseId: string, infoHash: string, fetcher: typeof fetch = fetchTracker, signal?: AbortSignal): Promise<Buffer> {
   if (!/^rutor:\d+$/.test(releaseId) || !/^[a-f0-9]{40}$/i.test(infoHash)) throw new Error("Некорректный идентификатор раздачи.");
   const url = new URL("/download/" + releaseId.slice(6), downloadOrigins[0]);
-  const data = await getBytes(url, downloadOrigins, maxTorrentBytes, AbortSignal.timeout(30_000), fetcher);
+  const timeout = AbortSignal.timeout(30_000);
+  const data = await getBytes(url, downloadOrigins, maxTorrentBytes, signal ? AbortSignal.any([signal, timeout]) : timeout, fetcher);
   if (createHash("sha1").update(torrentInfo(data)).digest("hex") !== infoHash.toLowerCase()) {
     throw new Error("Infohash файла RuTor отличается от выбранной раздачи.");
   }

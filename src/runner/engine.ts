@@ -8,6 +8,7 @@ import { compileLegacySnapshot, type LegacySnapshot } from '../config/legacy-sna
 import { ConnectionResolver } from '../config/connections.ts';
 import { callService } from './service-call.ts';
 import { CinemaBridge } from '../cinema/bridge.ts';
+import { nativeCinemaOptions } from '../cinema/native-options.ts';
 import { NativeInvalidAction, NativeRuntime } from './native-runtime.ts';
 
 type Snapshot = LegacySnapshot;
@@ -52,7 +53,7 @@ export class Runner {
   readonly cinema: CinemaBridge;
   readonly native: NativeRuntime;
 
-  constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env), native = new NativeRuntime(pool)) {
+  constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env), native = new NativeRuntime(pool,nativeCinemaOptions(pool,env))) {
     this.pool = pool;
     this.env = env;
     this.connections = new ConnectionResolver(env);
