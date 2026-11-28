@@ -14,7 +14,7 @@
 |---|---|
 | `make test` | Проверка типов TypeScript и unit-тесты в dev-образе. Оба запуска контейнера идут с отключённой сетью. |
 | `make validate` | Проверка файлового графа. Без параметров проверяет `examples/workflows/cinema-search.json` и контракт Filmobot v1. Для v2 используйте `make validate WORKFLOW=examples/workflows/branching-v2.json`. Репозиторий монтируется для чтения. |
-| `make test-runner` | PostgreSQL 15 и тестовый HTTP-сервис Filmobot. Проверяет фиксацию ревизии, конкуренцию, ожидание, восстановление и внешнюю передачу средствами runner. [Стенд](../../tests/runner/compose.yaml) |
+| `make test-runner` | PostgreSQL 15 и тестовый HTTP-сервис Filmobot. Проверяет фиксацию ревизии, конкуренцию и восстановление legacy-отправки. Native-сценарий проверяет ранний и поздний inbox, дедупликацию, таймер и изолированный пробный запуск с fixture. [Стенд](../../tests/runner/compose.yaml) |
 | `make test-cinema-telegram` | Реальный обработчик Filmobot из соседнего проекта, PostgreSQL, управляемые ответы трекера и имитация Telegram Bot API. Покрывает локальную передачу документа, удалённый поиск/выбор, квитанцию, повтор, рестарт и ping/pong. [Сквозной тест](../../tests/cinema/bridge.test.ts) |
 | `make test-miniapp` | App, worker, PostgreSQL, Filmobot и браузерный контейнер. Проверяет пользовательский путь, роли, личную историю и работу Mini App. [Сценарии](../../tests/miniapp/browser.test.ts) |
 | `make test-editor` | Реальный web-редактор в мобильном Chromium, сохранение черновика, публикация и импорт очереди v9. По умолчанию используется файл из репозитория. [Тест редактора](../../tests/miniapp/editor.test.ts) |

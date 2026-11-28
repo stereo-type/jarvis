@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { migrateNative } from './native-storage.ts';
 
 export async function migrate(pool: Pool) {
   const client = await pool.connect();
@@ -112,6 +113,7 @@ export async function migrate(pool: Pool) {
         local_failure boolean NOT NULL DEFAULT false
       );
     `);
+    await migrateNative(client);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

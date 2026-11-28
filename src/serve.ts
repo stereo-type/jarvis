@@ -34,7 +34,7 @@ try {
     .catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error; });
   const revision = revisionFile.trim();
   const buildCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) ? revision : null;
-  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool),admins,new QueueJobs(pool,process.env.APP_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe,buildCommit);
+  const server = miniAppServer(runner,auth,accounts,() => pool.query('SELECT 1'),()=>cinema,new WorkflowEditor(pool,runner.native.registry),admins,new QueueJobs(pool,process.env.APP_N8N_LIVE_ENABLED==='true'),telegram ? cinemaWebhookSecret(process.env) : '',probe,buildCommit);
   server.listen(Number(process.env.PORT ?? 8080),'0.0.0.0',() => console.log('Mini App готова'));
   const connections=new ConnectionResolver();
   const inbox=async () => {

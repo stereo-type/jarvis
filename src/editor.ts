@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { compileLegacySnapshot } from './config/legacy-snapshot.ts';
 import { id } from './config/schema.ts';
 import type { LegacySnapshot } from './config/legacy-snapshot.ts';
+import { workflowRegistry, type WorkflowRegistry } from './config/workflow-registry.ts';
+import { compileNativeWorkflow, snapshotNativeWorkflow, type NativeWorkflowSnapshot } from './config/workflow-v2.ts';
+import { nativeWorkflow } from './config/workflow-v2-schema.ts';
 import { HttpError } from './telegram/auth.ts';
 import { importQueue, queueGraph, validateQueue, type QueueGraph } from './n8n/graph.ts';
 
@@ -15,26 +18,38 @@ const draftGraph = z.object({
     position: z.tuple([point, point]), on: z.record(id).optional(),
   }).passthrough()).max(300),
 }).strict().refine(g => new Set(g.nodes.map(n => n.id)).size === g.nodes.length, 'Повторяется ID узла');
-type Graph = z.infer<typeof draftGraph> | QueueGraph;
-type Snapshot = LegacySnapshot & {graph: Graph; description?: string};
+const nativeDraft = nativeWorkflow.extend({ nodes: z.array(z.unknown()).max(300), edges: z.array(z.unknown()).max(3000) });
+const editableGraph = z.union([draftGraph, nativeDraft, queueGraph]);
+type Graph = z.infer<typeof editableGraph>;
+type Snapshot = LegacySnapshot & {graph: Graph; description?: string}
+  & Partial<Omit<NativeWorkflowSnapshot, 'graph'>>;
 const workflowId = z.string().max(100).regex(/^[A-Za-z][\w.-]*$/);
 const metadata = z.object({title: z.string().trim().min(1).max(200), description: z.string().trim().max(2000)});
-const newWorkflow = metadata.extend({id: workflowId, description: metadata.shape.description.default('')}).strict();
+const newWorkflow = metadata.extend({
+  id: workflowId,
+  description: metadata.shape.description.default(''),
+  schemaVersion: z.enum(['jarvis.workflow/v1','jarvis.workflow/v2']).default('jarvis.workflow/v1'),
+}).strict();
 
 function publicationStatus(row: Row) {
   return row.publishedRevision !== null ? 'published' : row.revision === 0 ? 'draft' : 'unpublished';
 }
 
-function validateSnapshot(snapshot: Snapshot, workflow: string) {
+function checkedSnapshot(snapshot: Snapshot, workflow: string, registry: WorkflowRegistry): Snapshot {
   try {
-    if (snapshot.graph.schemaVersion==='jarvis.n8n/v1') {
-      validateQueue(snapshot.graph);
-      return;
+    if (snapshot.graph.schemaVersion === 'jarvis.workflow/v2') {
+      return { ...snapshot, ...snapshotNativeWorkflow(compileNativeWorkflow(snapshot.graph, registry, workflow)) };
     }
-    compileLegacySnapshot(snapshot, workflow);
+    if (snapshot.graph.schemaVersion === 'jarvis.n8n/v1') validateQueue(snapshot.graph);
+    else compileLegacySnapshot(snapshot, workflow);
+    return snapshot;
   } catch (err) {
     throw new HttpError(422, err instanceof Error ? err.message : 'Некорректный граф');
   }
+}
+
+function forRevision(graph: Graph, revision: number): Graph {
+  return graph.schemaVersion === 'jarvis.workflow/v2' ? graph : { ...graph, revision };
 }
 
 async function setPublication(db: PoolClient, workflow: string, revision: number | null, actor: string) {
@@ -62,16 +77,17 @@ async function current(db: Pool | PoolClient, workflow: string) {
   if(!row)throw new HttpError(404,'Workflow не найден.');
   return row;
 }
-function document(row: Row) {
+function document(row: Row, registry: WorkflowRegistry) {
   const graph=row.draft ?? row.snapshot!.graph;
-  const catalog = graph.schemaVersion==='jarvis.n8n/v1' || row.snapshot?.config === undefined
+  const catalog = graph.schemaVersion!=='jarvis.workflow/v1' || row.snapshot?.config === undefined
     ? undefined
     : compileLegacySnapshot(row.snapshot, 'каталог workflow').catalog;
   return {
     id: graph.id, title: graph.title, description: row.description, status: publicationStatus(row),
     revision: row.revision, version: row.version, base: row.base ?? row.revision,
     publishedRevision: row.publishedRevision, hasDraft: row.draft !== null, graph,
-    operations: catalog ? [...catalog.operations].map(([operationId, op]) => ({
+    ...(graph.schemaVersion === 'jarvis.workflow/v2' && { blocks: registry.blocks() }),
+    operations: graph.schemaVersion === 'jarvis.workflow/v2' ? registry.operations() : catalog ? [...catalog.operations].map(([operationId, op]) => ({
       operationId, service: catalog.service, apiMajor: catalog.major,
       inputs: [...op.input].map(([key, shape]) => ({key, type: shape.type, required: op.required.has(key)})),
     })) : [],
@@ -80,7 +96,11 @@ function document(row: Row) {
 
 export class WorkflowEditor {
   private pool: Pool;
-  constructor(pool: Pool) { this.pool = pool; }
+  private registry: WorkflowRegistry;
+  constructor(pool: Pool, registry = workflowRegistry) {
+    this.pool = pool;
+    this.registry = registry;
+  }
 
   async list() {
     return (await this.pool.query(`WITH latest AS (SELECT DISTINCT ON (workflow) workflow,revision,snapshot
@@ -104,14 +124,16 @@ export class WorkflowEditor {
   }
 
   async create(input: unknown) {
-    const {id, title, description} = newWorkflow.parse(input);
+    const {id, title, description, schemaVersion} = newWorkflow.parse(input);
     return this.edit(async client => {
       if (await lookup(client,id)) throw new HttpError(409,'ID занят другим workflow.');
       const inserted = await client.query('INSERT INTO jarvis_workflows(workflow,description) VALUES($1,$2) ON CONFLICT DO NOTHING', [id,description]);
       if (!inserted.rowCount) throw new HttpError(409,'ID занят другим workflow.');
-      const graph: Graph = {schemaVersion:'jarvis.workflow/v1', id, revision:0, title, entry:'start', nodes:[]};
+      const graph: Graph = schemaVersion === 'jarvis.workflow/v2'
+        ? {schemaVersion, id, title, entry:'start', nodes:[], edges:[]}
+        : {schemaVersion, id, revision:0, title, entry:'start', nodes:[]};
       await saveDraft(client,id,0,graph);
-      return document(await current(client,id));
+      return document(await current(client,id), this.registry);
     });
   }
 
@@ -126,18 +148,18 @@ export class WorkflowEditor {
       await client.query('UPDATE jarvis_workflows SET description=$2 WHERE workflow=$1',
         [workflow,expected.description ?? row.description]);
       await saveDraft(client,workflow,row.revision,{...graph,title:expected.title ?? graph.title});
-      return document(await current(client,workflow));
+      return document(await current(client,workflow), this.registry);
     });
   }
 
   async validate(workflow: string, input: unknown) {
-    const expected = cursor.extend({graph:z.union([draftGraph,queueGraph]).optional()}).strict().parse(input);
+    const expected = cursor.extend({graph:editableGraph.optional()}).strict().parse(input);
     const row = await current(this.pool,workflow);
     checkCursor(row,expected);
     const graph = expected.graph ?? row.draft ?? row.snapshot!.graph;
     if (graph.id!==workflow || graph.schemaVersion!==(row.draft ?? row.snapshot!.graph).schemaVersion)
       throw new HttpError(400,'ID или формат workflow не совпадает.');
-    validateSnapshot({...row.snapshot,graph:{...graph,revision:Math.max(1,row.revision+1)}},workflow);
+    checkedSnapshot({...row.snapshot,graph:forRevision(graph,Math.max(1,row.revision+1))},workflow,this.registry);
     return {valid:true};
   }
 
@@ -171,7 +193,7 @@ export class WorkflowEditor {
         if (def.rows[0].schema==='jarvis.n8n/v1') throw new HttpError(422,'У очереди n8n отдельный режим исполнения.');
       }
       if (row.publishedRevision !== revision) await setPublication(client,workflow,revision,actor);
-      return document(await current(client,workflow));
+      return document(await current(client,workflow), this.registry);
     });
   }
 
@@ -179,16 +201,16 @@ export class WorkflowEditor {
     const graph=importQueue(raw);
     const row=await lookup(this.pool,graph.id);
     if(row && (row.draft??row.snapshot?.graph)?.schemaVersion!==graph.schemaVersion)throw new HttpError(409,'ID занят другим workflow.');
-    return {...document(row??{revision:0,snapshot:null,version:null,draft:graph,base:null,publishedRevision:null,description:''}),
+    return {...document(row??{revision:0,snapshot:null,version:null,draft:graph,base:null,publishedRevision:null,description:''}, this.registry),
       graph:{...graph,revision:row?.revision??0}};
   }
 
-  async read(workflow: string) { return document(await current(this.pool, workflow)); }
+  async read(workflow: string) { return document(await current(this.pool, workflow), this.registry); }
 
   async write(workflow: string, action: 'draft' | 'publish' | 'discard', input: unknown, actor: string) {
     const expected = cursor.parse(input);
-    const graph = action === 'draft' ? cursor.extend({graph: z.union([draftGraph,queueGraph])}).strict().parse(input).graph : undefined;
-    if (graph && (graph.id !== workflow || graph.revision !== expected.revision)) throw new HttpError(400,'ID или ревизия графа не совпадает.');
+    const graph = action === 'draft' ? cursor.extend({graph: editableGraph}).strict().parse(input).graph : undefined;
+    if (graph && (graph.id !== workflow || (graph.schemaVersion !== 'jarvis.workflow/v2' && graph.revision !== expected.revision))) throw new HttpError(400,'ID или ревизия графа не совпадает.');
     return this.edit(async client => {
       const existing=await lookup(client,workflow);
       if(!existing && (!graph || graph.schemaVersion!=='jarvis.n8n/v1'))throw new HttpError(404,'Workflow не найден.');
@@ -206,8 +228,9 @@ export class WorkflowEditor {
         if (!row.draft) throw new HttpError(409,'Сохранённого черновика нет.');
         if (action === 'publish') {
           const revision = row.revision + 1;
-          const snapshot = {...row.snapshot, description:row.description, graph:{...row.draft, revision}};
-          validateSnapshot(snapshot,workflow);
+          const snapshot = checkedSnapshot({
+            ...row.snapshot, description:row.description, graph:forRevision(row.draft,revision),
+          },workflow,this.registry);
           await client.query('INSERT INTO jarvis_definitions(workflow,revision,snapshot) VALUES($1,$2,$3)', [workflow,revision,snapshot]);
           if (row.draft.schemaVersion!=='jarvis.n8n/v1') await setPublication(client,workflow,revision,actor);
         }
@@ -218,7 +241,7 @@ export class WorkflowEditor {
         }
       }
       const remaining=await lookup(client,workflow);
-      return remaining ? document(remaining) : {deleted:true};
+      return remaining ? document(remaining, this.registry) : {deleted:true};
     });
   }
 

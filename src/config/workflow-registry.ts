@@ -167,7 +167,7 @@ export const builtInBlocks: readonly BlockDefinition[] = [
   builtin('wait.reply', 'Ожидание ответа', {
     event: 'Тип события', timeoutMs: 'Таймаут', lateReply: 'Поздний ответ', outcomes: 'Исходы ответа',
   }, object({ event: nonEmpty, timeoutMs: positive, lateReply: string, outcomes: description({}) }, ['event', 'timeoutMs', 'outcomes']),
-  object({ correlationId: nonEmpty }), { timeout: port('Время ожидания истекло') }, { wait: 'event' }),
+  object({ correlationId: { type: 'string', format: 'uuid' } }), { timeout: port('Время ожидания истекло') }, { wait: 'event' }),
   builtin('wait.timer', 'Пауза', { timeoutMs: 'Длительность' },
     object({ timeoutMs: positive }), object(), { elapsed: port('Время истекло') }, { wait: 'timer' }),
   builtin('ui.result', 'Результат', { title: 'Заголовок', message: 'Сообщение' },

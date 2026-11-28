@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { object, port, type WorkflowOperation } from '../../src/config/workflow-registry.ts';
+import type { NativeNode, NativeWorkflow } from '../../src/config/workflow-v2.ts';
+import { WorkflowEditor } from '../../src/editor.ts';
+import { NativeRuntime, type NativeOperationRegistration } from '../../src/runner/native-runtime.ts';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
@@ -142,4 +147,173 @@ test('PostgreSQL и Filmobot: перезапуск, конкуренция и в
   assert.equal(final.history,3);
   assert.equal(new Set(final.requests.slice(-3)).size,1);
   assert.ok(attempts.every(row => row.command === final.requests.at(-1)));
+});
+
+const lookupOperation: WorkflowOperation = {
+  provider: 'fixture.catalog', operation: 'lookup', version: 1, title: 'Fixture поиска',
+  input: object({ title: { type: 'string', minLength: 1, maxLength: 200 } }),
+  outputs: { sent: port('Команда принята', object({ correlationId: { type: 'string', format: 'uuid' } })) },
+  connection: 'none', effect: 'external', retry: 'idempotent', capabilities: [], events: ['lookup.reply'],
+};
+
+async function nativeFixture(): Promise<NativeWorkflow> {
+  const workflow = JSON.parse(await readFile('examples/workflows/branching-v2.json','utf8')) as NativeWorkflow;
+  const remote = workflow.nodes.find(node => node.nodeId === 'remote')!;
+  const schema = remote.config.schema!;
+  remote.type = 'operation.call';
+  remote.config = { provider: lookupOperation.provider, operation: lookupOperation.operation, operationVersion: 1 };
+  delete remote.inputs.source;
+  const waiting: NativeNode = {
+    nodeId: 'waiting', type: 'wait.reply', version: 1, position: [510, 140],
+    config: { event: 'lookup.reply', timeoutMs: 120_000, lateReply: 'resume', outcomes: { mapped: { title: 'Ответ', schema } } },
+    inputs: { correlationId: { source: 'output', nodeId: 'remote', port: 'sent', path: ['correlationId'] } },
+  };
+  const timedOut: NativeNode = {
+    nodeId: 'timedOut', type: 'ui.result', version: 1, position: [690, 200],
+    config: { title: 'Истёк срок' }, inputs: {},
+  };
+  const timer: NativeNode = {
+    nodeId: 'timer', type: 'wait.timer', version: 1, position: [330, -180], config: { timeoutMs: 60_000 }, inputs: {},
+  };
+  workflow.nodes.push(waiting, timedOut, timer);
+  const edge = workflow.edges.find(edge => edge.from.nodeId === 'remote')!;
+  edge.from.nodeId = 'waiting';
+  for (const binding of Object.values(edge.inputs!)) if (binding.source === 'output') binding.nodeId = 'waiting';
+  workflow.edges.find(edge => edge.from.nodeId === 'route' && edge.from.port === 'default')!.to.nodeId = 'timer';
+  workflow.edges.push(
+    { from: { nodeId: 'remote', port: 'sent' }, to: { nodeId: 'waiting', port: 'in' } },
+    { from: { nodeId: 'waiting', port: 'timeout' }, to: { nodeId: 'timedOut', port: 'in' } },
+    { from: { nodeId: 'timer', port: 'elapsed' }, to: { nodeId: 'local', port: 'in' } },
+  );
+  return workflow;
+}
+
+test('native PostgreSQL: один логический вызов, ранний inbox, timeout и позднее возобновление', { timeout: 45_000 }, async t => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL! });
+  t.after(() => pool.end());
+  await migrate(pool);
+  const workflow = await nativeFixture();
+  const interrupted = new AbortController();
+  let enter!: () => void;
+  let resume!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const release = new Promise<void>(resolve => { resume = resolve; });
+  const effects = new Set<string>();
+  const calls: { commandId: string; requestId: string }[] = [];
+  let expectations = 0;
+  const response = (command: string, eventId = 'telegram:101') => ({
+    command, event: 'lookup.reply', eventId, port: 'mapped', value: { title: 'Архив', source: 'remote' },
+  });
+  const registration: NativeOperationRegistration = {
+    operation: lookupOperation,
+    expect: () => { expectations++; return { event: 'lookup.reply', timeoutMs: 120_000 }; },
+    execute: async (_node,input,context) => {
+      const { commandId, requestId } = context;
+      calls.push({ commandId, requestId });
+      effects.add(commandId);
+      assert.deepEqual(input, { title: 'Архив' });
+      const intent = await native.command(commandId);
+      assert.equal(intent?.actorId, actor);
+      assert.equal(intent?.workflowId, workflow.id);
+      assert.equal(intent?.revision, 1);
+      assert.equal(intent?.expectedReply?.event, 'lookup.reply');
+      assert.deepEqual(intent?.expectedReply?.deadline, context.expectedReply?.deadline);
+      if (calls.length === 1) {
+        enter();
+        await release;
+        assert.equal(await native.receive({ ...response(commandId), event: 'wrong.event' }), 'ignored');
+        assert.equal(await native.receive({ ...response(commandId), value: { title: 23 } }), 'ignored');
+        assert.equal(await native.receive(response(commandId)), 'accepted');
+        interrupted.abort();
+      }
+      return { kind: 'output', port: 'sent', value: { correlationId: commandId } };
+    },
+  };
+  const native = new NativeRuntime(pool, { operations: [registration] });
+  const worker = new Runner(pool, undefined, undefined, native);
+  const another = new Runner(pool, undefined, undefined, new NativeRuntime(pool, { operations: [registration] }));
+  const editor = new WorkflowEditor(pool, native.registry);
+  const draft = await editor.create({ id: workflow.id, title: workflow.title, schemaVersion: workflow.schemaVersion });
+  await editor.write(workflow.id,'draft',{ revision: draft.revision, version: draft.version, graph: workflow },actor);
+  const ready = await editor.read(workflow.id);
+  await editor.write(workflow.id,'publish',{ revision: ready.revision, version: ready.version },actor);
+  const catalog = await editor.published(workflow.id);
+  assert.equal(catalog.revision, 1);
+
+  async function start(title: string) {
+    const key = randomUUID();
+    const run = await worker.startPublished(workflow.id, actor, key);
+    assert.equal(await another.startPublished(workflow.id, actor, key), run);
+    const form = await native.view(run, actor);
+    assert.equal(form.type, 'ui.form');
+    const submit = () => worker.act(run,actor,'query','submit',{ title, stepId: form.stepId });
+    assert.deepEqual((await Promise.all([submit(),submit()])).sort(), [false,true]);
+    await assert.rejects(worker.view(run,'99'), /Запуск не найден/);
+    assert.equal(await worker.tick(), true);
+    return run;
+  }
+  const first = await start('  Архив  ');
+  const pending = worker.tick(interrupted.signal);
+  try {
+    await Promise.race([entered, pending.then(() => { throw new Error('Worker не вызвал адаптер'); })]);
+    assert.equal(await another.tick(), false);
+  } finally {
+    resume();
+  }
+  assert.equal(await pending, true);
+  assert.equal((await worker.view(first,actor)).step, 'remote');
+  await pool.query('UPDATE jarvis_runs SET due=now() WHERE id=$1 AND lease IS NOT NULL',[first]);
+  assert.equal(await another.tick(), true);
+  assert.equal(await another.tick(), true);
+  assert.equal(await another.tick(), true);
+  const early = await worker.view(first,actor);
+  assert.equal(early.step, 'result');
+  assert.equal(early.status, 'done');
+  assert.equal(early.revision, 1);
+  assert.equal((await native.view(first,actor) as {message?:string}).message, 'Архив');
+  assert.equal(calls[0]!.commandId, calls[1]!.commandId);
+  assert.notEqual(calls[0]!.requestId, calls[1]!.requestId);
+  assert.equal(effects.size, 1);
+  assert.equal(expectations, 1);
+  assert.equal(await native.receive(response(calls[0]!.commandId)), 'duplicate');
+  const audit = await worker.history(first,actor);
+  assert.deepEqual(audit.filter(attempt => attempt.step === 'remote').map(attempt => attempt.outcome), ['LEASE_EXPIRED','sent']);
+  assert.equal(audit.filter(attempt => attempt.step === 'waiting' && attempt.outcome === 'mapped').length, 1);
+
+  const late = await start('Архив');
+  assert.equal(await worker.tick(), true);
+  assert.equal(await worker.tick(), true);
+  assert.equal((await worker.view(late,actor)).step, 'waiting');
+  await pool.query("UPDATE jarvis_native_waits SET deadline=now()-interval '1 second' WHERE run=$1 AND kind='event'",[late]);
+  await pool.query("UPDATE jarvis_runs SET due=now(),expires=now()-interval '1 second' WHERE id=$1",[late]);
+  await worker.tick();
+  assert.equal((await worker.view(late,actor)).step, 'timedOut');
+  const lateReply = response(calls[2]!.commandId, 'telegram:102');
+  assert.equal(await native.receive(lateReply), 'accepted');
+  assert.equal(await native.receive(lateReply), 'duplicate');
+  assert.equal((await worker.view(late,actor)).step, 'merge');
+  await worker.tick();
+  assert.equal((await worker.view(late,actor)).step, 'result');
+  const lateTrace = await worker.history(late,actor);
+  assert.deepEqual(lateTrace.filter(attempt => attempt.step === 'waiting').map(attempt => attempt.outcome), ['timeout','late:mapped']);
+
+  const timer = await start('Солярис');
+  await worker.tick();
+  assert.equal((await native.view(timer,actor)).status, 'waiting');
+  assert.equal(await another.tick(), false);
+  await pool.query("UPDATE jarvis_native_waits SET deadline=now()-interval '1 second' WHERE run=$1 AND kind='timer'",[timer]);
+  await pool.query("UPDATE jarvis_runs SET due=now(),expires=now()-interval '1 second' WHERE id=$1",[timer]);
+  for (let i=0;i<3;i++) assert.equal(await worker.tick(), true);
+  assert.equal((await native.view(timer,actor) as {message?:string}).message, 'Солярис');
+
+  const isolated = await native.startTest({ ...workflow, id: 'fixture.draft' }, actor, {
+    remote: { port: 'sent', value: { correlationId: randomUUID() } },
+    waiting: { port: 'mapped', value: { title: 'Из fixture', source: 'test' } },
+  });
+  await worker.act(isolated,actor,'query','submit',{ title: 'Архив' });
+  for (let i=0;i<4;i++) assert.equal(await worker.tick(), true);
+  assert.equal((await native.view(isolated,actor) as {message?:string}).message, 'Из fixture');
+  assert.equal((await native.view(isolated,actor)).mode, 'test');
+  assert.equal((await worker.listRuns(actor,'fixture.draft',20,null)).runs.length, 0);
+  assert.equal(calls.length, 3);
 });

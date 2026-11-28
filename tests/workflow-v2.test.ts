@@ -145,7 +145,7 @@ test('позднее возобновление допускается толь�
       }, required: ['title', 'source'], additionalProperties: false,
     } } },
   };
-  local.inputs = { correlationId: ref('query', 'submit', 'title') };
+  local.inputs = { correlationId: { source: 'literal', value: '4e64e534-0e93-4fff-ae83-3860e6c8c899' } };
   workflow.nodes.push({ ...node(workflow, 'result'), nodeId: 'timedOut', inputs: {} });
   workflow.edges.push({ from: { nodeId: 'local', port: 'timeout' }, to: { nodeId: 'timedOut', port: 'in' } });
   assert.deepEqual(compileNativeWorkflow(workflow).nodes.get('local')!.contract.events, ['fixture.reply']);

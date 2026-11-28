@@ -8,13 +8,14 @@ import { compileLegacySnapshot, type LegacySnapshot } from '../config/legacy-sna
 import { ConnectionResolver } from '../config/connections.ts';
 import { callService } from './service-call.ts';
 import { CinemaBridge } from '../cinema/bridge.ts';
+import { NativeInvalidAction, NativeRuntime } from './native-runtime.ts';
 
 type Snapshot = LegacySnapshot;
 type Run = {
   id: string; actor: string; workflow: string; revision: number; step: string;
   status: 'ready' | 'waiting' | 'done'; command: string; lease: string | null; attempts: number; uncertain: boolean;
   outputs: Record<string, unknown>; expires: Date | null; snapshot: Snapshot; resumed_run:string|null; request_id:string|null;
-  remote?:boolean; accepted?:boolean; queued?:boolean; deadline?:Date;
+  native: boolean; remote?:boolean; accepted?:boolean; queued?:boolean; deadline?:Date;
 };
 function compile(snapshot: Snapshot) {
   return compileLegacySnapshot(snapshot, 'опубликованный граф');
@@ -39,9 +40,9 @@ function items(node: Extract<WorkflowNode, {type:'ui.choice'}>, run: Run) {
   return resolveValue(node.items, run.outputs) as Record<string, unknown>[];
 }
 
-const joinedRun = `SELECT r.*, d.snapshot, c.command IS NOT NULL AS remote, c.accepted_at IS NOT NULL AS accepted,
+const joinedRun = `SELECT r.*, coalesce(r.test_snapshot,d.snapshot) AS snapshot, c.command IS NOT NULL AS remote, c.accepted_at IS NOT NULL AS accepted,
   c.tries=0 AS queued,c.deadline
-  FROM jarvis_runs r JOIN jarvis_definitions d USING(workflow,revision)
+  FROM jarvis_runs r LEFT JOIN jarvis_definitions d USING(workflow,revision)
   LEFT JOIN jarvis_filmobot_commands c ON c.command=r.command`;
 
 export class Runner {
@@ -49,12 +50,14 @@ export class Runner {
   private env: NodeJS.ProcessEnv;
   private readonly connections: ConnectionResolver;
   readonly cinema: CinemaBridge;
+  readonly native: NativeRuntime;
 
-  constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env)) {
+  constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env), native = new NativeRuntime(pool)) {
     this.pool = pool;
     this.env = env;
     this.connections = new ConnectionResolver(env);
     this.cinema = cinema;
+    this.native = native;
   }
 
   async publish(connection: string, workflow: string) {
@@ -101,10 +104,12 @@ export class Runner {
       if (!id) {
         const revision = publication.rows[0]?.published_revision;
         if (revision == null) throw new WorkflowNotPublished('Workflow не опубликован.');
-        const inserted = await client.query<{id: string}>(`INSERT INTO jarvis_runs(id,actor,workflow,revision,step,status,command,request_id)
-          SELECT $1,$2,workflow,revision,snapshot->'graph'->>'entry','waiting',$3,$4
+        const inserted = await client.query<{id: string}>(`INSERT INTO jarvis_runs(id,actor,workflow,revision,step,status,command,request_id,native,due)
+          SELECT $1,$2,workflow,revision,snapshot->'graph'->>'entry','waiting',$3,$4,
+          snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v2',
+          CASE WHEN snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v2' THEN 'infinity'::timestamptz ELSE now() END
           FROM jarvis_definitions WHERE workflow=$5 AND revision=$6
-          AND snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v1'
+          AND snapshot->'graph'->>'schemaVersion' IN ('jarvis.workflow/v1','jarvis.workflow/v2')
           ON CONFLICT(actor,workflow,request_id) DO NOTHING RETURNING id`,
           [randomUUID(), actor, randomUUID(), requestId, workflow, revision]);
         id = inserted.rows[0]?.id ?? await existing();
@@ -122,9 +127,9 @@ export class Runner {
 
   async listRuns(actor: string, workflow: string | null, limit: number, after: string | null) {
     const {rows} = await this.pool.query<{id: string}>(`SELECT id,workflow,revision,step,status,created_at AS "createdAt"
-      FROM jarvis_runs WHERE actor=$1 AND ($2::text IS NULL OR workflow=$2) AND resumed_run IS NULL
+      FROM jarvis_runs WHERE actor=$1 AND ($2::text IS NULL OR workflow=$2) AND resumed_run IS NULL AND test_snapshot IS NULL
       AND ($4::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM jarvis_runs
-        WHERE actor=$1 AND id=$4 AND ($2::text IS NULL OR workflow=$2)))
+        WHERE actor=$1 AND id=$4 AND test_snapshot IS NULL AND ($2::text IS NULL OR workflow=$2)))
       ORDER BY created_at DESC,id DESC LIMIT $3`, [actor, workflow, limit + 1, after]);
     const runs = rows.slice(0, limit);
     return {runs, next: rows.length > limit ? runs.at(-1)!.id : null};
@@ -145,6 +150,7 @@ export class Runner {
   async view(id: string, actor: string) {
     let run = await this.owned(id, actor);
     if (run.resumed_run) run=await this.owned(run.resumed_run,actor);
+    if (run.native) return this.native.view(run.id, actor);
     const node = compile(run.snapshot).graph.nodes.get(run.step)!;
     const base = { id:run.id, step: run.step, status: run.status, workflow: run.workflow, revision: run.revision };
     switch (node.type) {
@@ -164,9 +170,10 @@ export class Runner {
   }
 
   async history(id: string, actor: string) {
-    await this.owned(id, actor);
+    const run = await this.owned(id, actor);
+    const canonical = run.native ? run.resumed_run ?? id : id;
     const result = await this.pool.query(`SELECT request, command, step, operation, attempt, started, finished, outcome, detail
-      FROM jarvis_attempts WHERE run=$1 ORDER BY started,request`, [id]);
+      FROM jarvis_attempts WHERE run=$1 ORDER BY started,request`, [canonical]);
     return result.rows;
   }
 
@@ -247,7 +254,16 @@ export class Runner {
   }
 
   async act(id: string, actor: string, step: string, event: string, data: Record<string, unknown> = {}) {
-    const run = await this.owned(id, actor);
+    let run = await this.owned(id, actor);
+    if (run.native) {
+      if (run.resumed_run) run = await this.owned(run.resumed_run, actor);
+      try {
+        return await this.native.act(run.id, actor, step, event, data);
+      } catch (error) {
+        if (error instanceof NativeInvalidAction) throw new InvalidAction(error.message);
+        throw error;
+      }
+    }
     if (run.step !== step || run.status !== 'waiting') return false;
     const def = compile(run.snapshot);
     const node = def.graph.nodes.get(step)!;
@@ -264,10 +280,12 @@ export class Runner {
     throw new InvalidAction('Недопустимое действие или значение выбора');
   }
 
-  async tick(): Promise<boolean> {
+  async tick(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
+    if (await this.native.tick(signal)) return true;
     const lease = randomUUID();
     const result = await this.pool.query<Run>(`WITH candidate AS (
-      SELECT id FROM jarvis_runs WHERE due<=now() AND (status='ready' OR (status='waiting' AND expires<=now()))
+      SELECT id FROM jarvis_runs WHERE NOT native AND due<=now() AND (status='ready' OR (status='waiting' AND expires<=now()))
       ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED
     ), claimed AS (
       UPDATE jarvis_runs r SET lease=$1, due=now()+interval '75 seconds', attempts=attempts+1,

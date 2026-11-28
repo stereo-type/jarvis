@@ -18,6 +18,7 @@ async function main(args: string[]) {
       case 'migrate': return await migrate(pool);
       case 'publish': if (a && b) return await runner.publish(a,b); break;
       case 'start': if (a && b) return await runner.start(a,b); break;
+      case 'start-published': if (a && b) return await runner.startPublished(a,b); break;
       case 'show': if (a && b) return await runner.view(a,b); break;
       case 'history': if (a && b) return await runner.history(a,b); break;
       case 'act': if (a && b && c && d) return await runner.act(a,b,c,d,JSON.parse(json ?? '{}')); break;
@@ -47,7 +48,7 @@ async function main(args: string[]) {
         })();
         while (!stopping) {
           try {
-            const worked = await runner.tick();
+            const worked = await runner.tick(controller.signal);
             if (heartbeat && Date.now()-lastHeartbeat >= 10000) {
               await writeFile(heartbeat,'ok');
               lastHeartbeat=Date.now();
@@ -62,7 +63,7 @@ async function main(args: string[]) {
         return;
       }
     }
-    throw new Error('Команды: migrate, publish CONNECTION GRAPH, start WORKFLOW ACTOR, show RUN ACTOR, history RUN ACTOR, act RUN ACTOR STEP EVENT [JSON], tick, worker');
+    throw new Error('Команды: migrate, publish CONNECTION GRAPH, start WORKFLOW ACTOR, start-published WORKFLOW ACTOR, show RUN ACTOR, history RUN ACTOR, act RUN ACTOR STEP EVENT [JSON], tick, worker');
   } finally {
     await pool.end();
   }
