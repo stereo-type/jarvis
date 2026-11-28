@@ -9,6 +9,9 @@ import { ConnectionResolver } from '../config/connections.ts';
 import { callService } from './service-call.ts';
 import { CinemaBridge } from '../cinema/bridge.ts';
 import { nativeCinemaOptions } from '../cinema/native-options.ts';
+import { NativeCinemaTelegram } from '../cinema/native-telegram.ts';
+import { NativeCinemaLocal } from '../cinema/native-local.ts';
+import type { CinemaProbe } from '../cinema/probe.ts';
 import { NativeInvalidAction, NativeRuntime } from './native-runtime.ts';
 
 type Snapshot = LegacySnapshot;
@@ -52,13 +55,22 @@ export class Runner {
   private readonly connections: ConnectionResolver;
   readonly cinema: CinemaBridge;
   readonly native: NativeRuntime;
+  readonly telegram: NativeCinemaTelegram | undefined;
 
-  constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env), native = new NativeRuntime(pool,nativeCinemaOptions(pool,env))) {
+  constructor(pool: Pool, env = process.env, cinema = new CinemaBridge(pool,env), native?: NativeRuntime, telegram?: NativeCinemaTelegram) {
     this.pool = pool;
     this.env = env;
     this.connections = new ConnectionResolver(env);
     this.cinema = cinema;
-    this.native = native;
+    if (native) {
+      this.native = native;
+      this.telegram = telegram;
+    } else {
+      const local = new NativeCinemaLocal(pool,env);
+      this.telegram = telegram ?? new NativeCinemaTelegram(pool,local,env);
+      const options = nativeCinemaOptions(pool,env,local);
+      this.native = new NativeRuntime(pool,{...options,operations:[...(options.operations ?? []),...this.telegram.registrations()]});
+    }
   }
 
   async publish(connection: string, workflow: string) {
@@ -151,7 +163,11 @@ export class Runner {
   async view(id: string, actor: string) {
     let run = await this.owned(id, actor);
     if (run.resumed_run) run=await this.owned(run.resumed_run,actor);
-    if (run.native) return this.native.view(run.id, actor);
+    if (run.native) {
+      const view=await this.native.view(run.id, actor);
+      const transport=view.type==='wait.reply' ? await this.telegram?.pending(run.id, view.stepId) : undefined;
+      return transport ? {...view,transport} : view;
+    }
     const node = compile(run.snapshot).graph.nodes.get(run.step)!;
     const base = { id:run.id, step: run.step, status: run.status, workflow: run.workflow, revision: run.revision };
     switch (node.type) {
@@ -279,6 +295,11 @@ export class Runner {
       }
     }
     throw new InvalidAction('Недопустимое действие или значение выбора');
+  }
+
+  async receiveCinemaUpdate(update: unknown, probe?: CinemaProbe) {
+    if (await probe?.receive(update) || await this.telegram?.receive(this.native, update)) return;
+    await this.cinema.receive(update);
   }
 
   async tick(signal?: AbortSignal): Promise<boolean> {

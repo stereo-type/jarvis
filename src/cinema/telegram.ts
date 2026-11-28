@@ -94,12 +94,13 @@ function returnedMessage({ response, payload, method }: TelegramAnswer, ambiguou
 
 async function sendPinned(
   token: string, peerId: string, method: 'sendDocument' | 'sendMessage', body: FormData | URLSearchParams,
-  fetchImpl: typeof fetch, peerUsername?: string,
+  fetchImpl: typeof fetch, peerUsername?: string, stop?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(token) || !validPeer(peerId))
     throw new TelegramDeliveryError('rejected','Запрос не отправлен · недопустимый формат токена Jarvis или ID Filmobot');
   body.set('chat_id', peerId);
-  const signal = AbortSignal.timeout(telegramTimeoutMs);
+  const deadline = AbortSignal.timeout(telegramTimeoutMs);
+  const signal = stop ? AbortSignal.any([deadline, stop]) : deadline;
   async function post(method: 'sendDocument' | 'sendMessage', form: FormData | URLSearchParams, ambiguous: DeliveryCode): Promise<TelegramAnswer> {
     try {
       const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
@@ -131,7 +132,7 @@ async function sendPinned(
 
 export async function sendTorrentDocument(
   token: string, peerId: string, command: string, digest: string, bytes: Buffer,
-  fetchImpl: typeof fetch = fetchTelegram, peerUsername?: string,
+  fetchImpl: typeof fetch = fetchTelegram, peerUsername?: string, stop?: AbortSignal,
 ): Promise<void> {
   if (!commandId.test(command) || !sha256.test(digest) || !bytes.length ||
       createHash('sha256').update(bytes).digest('hex') !== digest) throw new TelegramDeliveryError('rejected');
@@ -139,7 +140,7 @@ export async function sendTorrentDocument(
   const body = new FormData();
   body.set('caption', caption);
   body.set('document', new Blob([new Uint8Array(bytes)], { type: 'application/x-bittorrent' }), `${command}.torrent`);
-  const message = await sendPinned(token, peerId, 'sendDocument', body, fetchImpl, peerUsername);
+  const message = await sendPinned(token, peerId, 'sendDocument', body, fetchImpl, peerUsername, stop);
   if (message.caption !== caption || !record(message.document) || typeof message.document.file_id !== 'string' ||
       !message.document.file_id) {
     throw new TelegramDeliveryError('uncertain');
@@ -147,13 +148,13 @@ export async function sendTorrentDocument(
 }
 
 export async function sendCinemaCommand(
-  token: string, peerId: string, request: CinemaCommand, fetchImpl: typeof fetch = fetchTelegram, peerUsername?: string,
+  token: string, peerId: string, request: CinemaCommand, fetchImpl: typeof fetch = fetchTelegram, peerUsername?: string, stop?: AbortSignal,
 ): Promise<void> {
   const parsed = cinemaCommand.safeParse(request);
   if (!parsed.success) throw new TelegramDeliveryError('rejected');
   const text = 'jarvis.cinema/1 ' + JSON.stringify(parsed.data);
   const body = new URLSearchParams({ text, link_preview_options: '{"is_disabled":true}' });
-  const message = await sendPinned(token, peerId, 'sendMessage', body, fetchImpl, peerUsername);
+  const message = await sendPinned(token, peerId, 'sendMessage', body, fetchImpl, peerUsername, stop);
   if (message.text !== text) throw new TelegramDeliveryError('uncertain');
 }
 

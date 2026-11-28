@@ -105,7 +105,7 @@ test('редактор на мобильном экране сохраняет �
   await page.getByText('Опубликована версия 3.',{exact:true}).waitFor();
   const current=await runner.start(workflow,'42');
   const screen=await runner.view(current,'42');
-  assert.ok('fields' in screen);assert.equal(screen.fields.length,2);
+  assert.ok('fields' in screen && Array.isArray(screen.fields));assert.equal(screen.fields.length,2);
   await page.getByRole('button',{name:'На главную'}).click();
   await page.reload();
   await page.getByRole('button',{name:'Открыть Кино'}).click();

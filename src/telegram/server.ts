@@ -87,7 +87,7 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
       if (receiptSecret && path===receiptPath && req.method==='POST') {
         if (!checkSecret(receiptSecret,req.headers['x-telegram-bot-api-secret-token'])) throw new HttpError(403,'Доступ запрещён.');
         const update=await body(req,1024*1024);
-        if(!await probe?.receive(update))await runner.cinema.receive(update);
+        await runner.receiveCinemaUpdate(update,probe);
         return json(res,200,{ok:true});
       }
       if (path === '/api/session' && req.method === 'POST') {

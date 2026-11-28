@@ -151,15 +151,17 @@ K08 использует `rutor/tracker.search@1` с входом `{query,limit?
 
 ### K07
 
-**Статус:** Не начата.
+**Статус:** Готово · `codex/cinema-k07` · 29 ноября 2026.
 
-**Проверка:** —
+**Проверка:** Docker, WSL. `make test` — TypeScript и 59 тестов. `make test-cinema-telegram FILMOBOT_DIR=/home/papa/work/kinopoisk_bot` — 5 сценариев. Новый сценарий проверяет режим поиска, обратный маршрут, три отправки с одним UUID, один файл, отказ, ранний ответ поиска, срок удалённого выбора и позднее уточнение квитанции после таймаута.
 
 **Выделить отправку в Filmobot и получение ответов.** Использовать `src/cinema/telegram.ts`, `src/cinema/filmobot-commands.ts`, `src/cinema/updates.ts`, `src/cinema/webhook.ts`, `src/cinema/probe.ts` и существующий тестовый обработчик Filmobot. Зарегистрировать `filmobot.search`, `filmobot.select`, `telegram.sendDocument`. Ожидание квитанции доступно на схеме отдельным узлом.
 
-- [ ] Возвращать ключ корреляции и состояние отправки. Для документов сверять приватный чат, peer, UUID и digest. Для удалённого выбора сверять peer, searchId, операцию и releaseId из snapshot. Дедлайн удалённой выдачи ограничить также сроком Filmobot.
-- [ ] Проверить stored/rejected/uncertain, недоступный обратный маршрут, режим «только поиск», до трёх отправок одной команды с интервалом от 60 секунд и окно 5 минут. Поздний достоверный ответ уточняет исходный run. Дубль или ответ другого бота не ставит новую передачу. Сохранить ping/pong и различие между «Отправляем» и «Ждём ответ».
-- [ ] Выполнить `make test` и `make test-cinema-telegram`. Передать K08 перечень портов и поля сообщений, сохранив текущие протоколы Windows Filmobot.
+- [x] Возвращать ключ корреляции и состояние отправки. Для документов сверять приватный чат, peer, UUID и digest. Для удалённого выбора сверять peer, searchId, операцию и releaseId из snapshot. Дедлайн удалённой выдачи ограничить также сроком Filmobot.
+- [x] Проверить stored/rejected/uncertain, недоступный обратный маршрут, режим «только поиск», до трёх отправок одной команды с интервалом от 60 секунд и окно 5 минут. Поздний достоверный ответ уточняет исходный run. Дубль или ответ другого бота не ставит новую передачу. Сохранить ping/pong и различие между «Отправляем» и «Ждём ответ».
+- [x] Выполнить `make test` и `make test-cinema-telegram`. Передать K08 перечень портов и поля сообщений, сохранив текущие протоколы Windows Filmobot.
+
+K08 использует подключение `telegram-family`. Операция `filmobot.available@1` возвращает `status: {value}`. `filmobot.search@1` принимает `{query, limit}`, `filmobot.select@1` — `{snapshotId, releaseId}`, `telegram.sendDocument@1` — `{artifactRef}`. Отправки дают `queued: {correlationId, status}` или `error: {code}`. В `wait.reply` для поиска событие `filmobot.search.reply` даёт `found: {items, expiresAt, searchId, peer}`, `empty: {}` или `error: {code}`. Для передачи событие `filmobot.delivery.reply` даёт `stored: {receipt}` или `rejected: {code}`. `uncertain` остаётся видимым промежуточным статусом до дедлайна. Ветка `timeout` может затем уточниться через `lateReply: reconcile`.
 
 ### K08
 

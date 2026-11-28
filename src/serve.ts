@@ -57,7 +57,7 @@ try {
         if (owned) {
           await runner.cinema.setReplyRouteReady(false);
           await pollCinemaUpdates(process.env,signal,async update=>{
-            if (!await probe.receive(update)) await runner.cinema.receive(update);
+            await runner.receiveCinemaUpdate(update,probe);
           },async()=>{
             await runner.cinema.setReplyRouteReady(true);
             cinema={enabled:true,canSend:true};

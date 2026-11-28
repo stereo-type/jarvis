@@ -3,16 +3,18 @@ import { ConnectionResolver } from '../config/connections.ts';
 import type { NativeOperationRegistration, NativeRuntimeOptions } from '../runner/native-runtime.ts';
 import { NativeCinemaLocal, localCinemaOperations } from './native-local.ts';
 
-export function nativeCinemaOptions(pool: Pool, env: NodeJS.ProcessEnv): NativeRuntimeOptions {
-  const local=new NativeCinemaLocal(pool,env);
-  const resolver=new ConnectionResolver(env);
+export function nativeLocalRegistrations(local: NativeCinemaLocal): readonly NativeOperationRegistration[] {
   const [search,fetch]=localCinemaOperations;
-  const operations: NativeOperationRegistration[] = [
+  return [
     {operation:search!,execute:(_node,input,context)=>local.search(input,context)},
     {operation:fetch!,execute:(_node,input,context)=>local.fetch(input,context)},
   ];
+}
+
+export function nativeCinemaOptions(pool: Pool, env: NodeJS.ProcessEnv, local = new NativeCinemaLocal(pool,env)): NativeRuntimeOptions {
+  const resolver=new ConnectionResolver(env);
   return {
-    operations,
+    operations:nativeLocalRegistrations(local),
     selection:local,
     readSetting(name,shape) {
       const raw=resolver.setting(name);

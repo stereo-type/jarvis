@@ -1,5 +1,8 @@
+import { NativeCinemaTelegram, type NativeCinemaTransferSources } from '../../src/cinema/native-telegram.ts';
+import { NativeRuntime } from '../../src/runner/native-runtime.ts';
+import type { NativeNode, NativeWorkflow } from '../../src/config/workflow-v2.ts';
 import assert from 'node:assert/strict';
-import { createHash,createHmac } from 'node:crypto';
+import { createHash,createHmac,randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -384,4 +387,229 @@ test('Mini App resumes a Filmobot search and submits its remote selection once a
   for(const draft of drafts) assert.equal((await submitDraft(draft)).id,id);
   const repeat=await submitDraft(await api('/api/runs',{}));
   assert.notEqual(repeat.id,id);
+});
+
+test('native Telegram outbox: ожидание маршрута, ранний ответ, проверенный выбор и поздняя квитанция', {timeout:45_000}, async t=>{
+  const pool=new Pool({connectionString:process.env.DATABASE_URL});
+  t.after(()=>pool.end());
+  await migrate(pool);
+  await filmobot('consume');
+  const actor='42';
+  const nativeFile=Buffer.from(file.toString().replace('fixture.bin','native1.bin'));
+  const nativeDigest=createHash('sha256').update(nativeFile).digest('hex');
+  const artifactRef=randomUUID(),snapshotId=randomUUID();
+  let remoteSearchId='';
+  let allowSnapshotRun='';
+  let snapshotExpiry=new Date();
+  let abortAfterSend:AbortController|undefined;
+  let refuse=false;
+  const documents:{command:string;text:string;files:number}[]=[];
+  const commands:{command:string;text:string;downloads:number;files:Record<string,string>}[]=[];
+  const sources:NativeCinemaTransferSources={
+    async snapshot(scope) {
+      if (scope.actorId!==actor || scope.runId!==allowSnapshotRun || scope.snapshotId!==snapshotId) return;
+      return {source:'remote',peer:'2000',searchId:remoteSearchId,items:[{releaseId:'rutor:17'}],expires:snapshotExpiry};
+    },
+    async artifact(scope) {
+      if (scope.actorId===actor && scope.artifactRef===artifactRef) return {bytes:nativeFile,sha256:nativeDigest,expires:new Date(Date.now()+600_000)};
+    },
+  };
+  const transport={
+    sendDocument: (...[bot,peer,command,hash,bytes,_,username,stop]:Parameters<typeof sendTorrentDocument>)=>
+      sendTorrentDocument(bot,peer,command,hash,bytes,async(_url,init)=>{
+        if (refuse) return Response.json({ok:false,error_code:400,description:'Rejected fixture'},{status:400});
+        const form=init?.body as FormData;
+        assert.equal(form.get('chat_id'),'2000');
+        const attachment=form.get('document') as File;
+        const caption=String(form.get('caption'));
+        const [,wireId,wireDigest]=caption.split(' ');
+        assert.equal(wireId,command);
+        assert.equal(wireDigest,nativeDigest);
+        const result=await filmobot('send',{command:wireId,digest:wireDigest,bytes:Buffer.from(await attachment.arrayBuffer()).toString('base64')});
+        documents.push({command,...result});
+        if (abortAfterSend) {
+          abortAfterSend.abort();
+          throw new Error('worker disconnected after send');
+        }
+        return Response.json({ok:true,result:{message_id:1,chat:{id:2000,type:'private'},caption,document:{file_id:'doc'}}});
+      },username,stop),
+    sendCommand: (...[bot,peer,command,_,username,stop]:Parameters<typeof sendCinemaCommand>)=>
+      sendCinemaCommand(bot,peer,command,async(_url,init)=>{
+        const body=init?.body as URLSearchParams;
+        const text=body.get('text');
+        assert.equal(body.get('chat_id'),'2000');
+        const result=await filmobot('command',{text});
+        commands.push({command:command.id,...result});
+        return Response.json({ok:true,result:{message_id:1,chat:{id:2000,type:'private'},text}});
+      },username,stop),
+  };
+  const fresh=(settings=env)=>{
+    const telegram=new NativeCinemaTelegram(pool,sources,settings,transport);
+    const native=new NativeRuntime(pool,{operations:telegram.registrations()});
+    return new Runner(pool,settings,undefined,native,telegram);
+  };
+  let runner=fresh();
+  const editor=new WorkflowEditor(pool,runner.native.registry);
+  const {webhook}=await miniApp(t,pool,runner);
+  const text={type:'string'};
+  const object = (properties:NativeNode['config'] = {}) => ({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+  const empty=object();
+  const error=object({code:text});
+  const type=object({receipt:text});
+  const release=object({releaseId:text,title:text,size:text,seeds:{type:'integer'},leeches:{type:'integer'}});
+  const searchOutcome={
+    found:object({items:{type:'array',items:release},expiresAt:{type:'string',format:'date-time'},searchId:text,peer:text}),
+    empty,error,
+  };
+  const deliveryOutcome={stored:type,rejected:error,uncertain:error};
+
+  async function install(kind:'search'|'document'|'select') {
+    const op=kind==='document'?'telegram.sendDocument':'filmobot.'+kind;
+    const event=kind==='search'?'filmobot.search.reply':'filmobot.delivery.reply';
+    const ends=kind==='search'?searchOutcome:deliveryOutcome;
+    const results=['timeout','failed',...Object.keys(ends)];
+    const inputs: NativeNode['inputs']=kind==='search'?{query:{source:'output',nodeId:'start',port:'submit',path:['query']}}
+      :kind==='document'?{artifactRef:{source:'literal',value:artifactRef}}
+      :{snapshotId:{source:'literal',value:snapshotId},releaseId:{source:'literal',value:'rutor:17'}};
+    const workflow:NativeWorkflow={
+      schemaVersion:'jarvis.workflow/v2',id:'fixture.telegram.'+kind,title:'Telegram '+kind,entry:'start',triggers:[{id:'manual',type:'manual'}],
+      nodes:[
+        {nodeId:'start',type:'ui.form',version:1,position:[0,0],
+          config:{title:'Ввод',fields:[{key:'query',label:'Название',minLength:1,maxLength:200}]},inputs:{}},
+        {nodeId:'send',type:'operation.call',version:1,position:[100,0],
+          config:{provider:kind==='document'?'telegram':'filmobot',operation:op,operationVersion:1},connectionId:'telegram-family',inputs},
+        {nodeId:'wait',type:'wait.reply',version:1,position:[200,0],
+          config:{event,timeoutMs:300_000,lateReply:kind==='search'?'resume':'reconcile',
+            outcomes:Object.fromEntries(Object.entries(ends).map(([title,schema])=>[title,{title,schema}]))},
+          inputs:{correlationId:{source:'output',nodeId:'send',port:'queued',path:['correlationId']}}},
+        ...results.map((nodeId,i):NativeNode=>({nodeId,type:'ui.result',version:1,position:[300,50*i],config:{title:nodeId},inputs:{}})),
+      ],
+      edges:[
+        {from:{nodeId:'start',port:'submit'},to:{nodeId:'send',port:'in'}},
+        {from:{nodeId:'send',port:'queued'},to:{nodeId:'wait',port:'in'}},
+        {from:{nodeId:'send',port:'error'},to:{nodeId:'failed',port:'in'}},
+        ...results.filter(result=>result!=='failed').map(port=>({from:{nodeId:'wait',port},to:{nodeId:port,port:'in' as const}})),
+      ],
+    };
+    const draft=await editor.create({id:workflow.id,title:workflow.title,schemaVersion:workflow.schemaVersion});
+    await editor.write(workflow.id,'draft',{revision:draft.revision,version:draft.version,graph:workflow},actor);
+    const ready=await editor.read(workflow.id);
+    await editor.write(workflow.id,'publish',{revision:ready.revision,version:ready.version},actor);
+    return workflow.id;
+  }
+
+  async function start(workflow:string) {
+    const run=await runner.startPublished(workflow,actor,randomUUID());
+    assert.ok(await runner.act(run,actor,'start','submit',{query:'K07 Fixture'}));
+    const view=await runner.native.view(run,actor);
+    assert.equal(view.step,'send');
+    assert.equal(await runner.tick(),true);
+    return {run,command:view.stepId};
+  }
+  async function state(run:string) {
+    const view=await runner.view(run,actor);
+    assert.ok('transport' in view && view.transport);
+    return view.transport;
+  }
+  async function tick(signal?:AbortSignal) {
+    return runner.telegram!.tick(runner.native,signal);
+  }
+  async function expire(run:string) {
+    await pool.query("UPDATE jarvis_native_waits SET deadline=now()-interval '1 second' WHERE run=$1 AND kind='event'",[run]);
+    await pool.query("UPDATE jarvis_runs SET due=now(),expires=now()-interval '1 second' WHERE id=$1",[run]);
+    assert.equal(await runner.tick(),true);
+  }
+  async function retry(command:string) {
+    await pool.query('UPDATE jarvis_native_telegram_outbox SET next_send=now() WHERE command=$1',[command]);
+  }
+
+  const document=await install('document');
+  const search=await install('search');
+  const select=await install('select');
+  runner=fresh({...env,APP_CINEMA_ENABLED:'search'});
+  const disabled=await start(document);
+  assert.equal((await runner.view(disabled.run,actor)).step,'failed');
+  assert.equal(await tick(),false);
+
+  runner=fresh();
+  await runner.cinema.setReplyRouteReady(false);
+  const delivery=await start(document);
+  assert.equal(await runner.tick(),true);
+  assert.equal((await state(delivery.run)).status,'queued');
+  assert.equal(await tick(),false);
+  assert.equal(documents.length,0);
+  await runner.cinema.setReplyRouteReady(true);
+  abortAfterSend=new AbortController();
+  assert.equal(await tick(abortAfterSend.signal),true);
+  assert.equal(documents[0]?.files,1);
+  assert.equal((await state(delivery.run)).status,'sending');
+  const blocked=await pool.query<{delayed:boolean}>(
+    "SELECT next_send>=now()+interval '55 seconds' AS delayed FROM jarvis_native_telegram_outbox WHERE command=$1",[delivery.command]);
+  assert.equal(blocked.rows[0]?.delayed,true);
+  assert.equal(await tick(),false);
+  await filmobot('consume');
+  await filmobot('restart');
+  abortAfterSend=undefined;
+  runner=fresh();
+  await retry(delivery.command);
+  const other=fresh();
+  assert.deepEqual((await Promise.all([tick(),other.telegram!.tick(other.native)])).sort(),[false,true]);
+  assert.deepEqual(documents.map(row=>row.command),[delivery.command,delivery.command]);
+  assert.equal(documents[1]?.files,0);
+  assert.equal((await state(delivery.run)).status,'awaiting');
+  await retry(delivery.command);
+  assert.equal(await tick(),true);
+  assert.equal(documents[2]?.command,delivery.command);
+  assert.equal(documents[2]?.files,0);
+  await retry(delivery.command);
+  assert.equal(await tick(),false);
+  assert.equal((await state(delivery.run)).attempts,3);
+  const receipt=documents[0]!.text;
+  assert.equal(await webhook(receipt,2000,'invalid'),403);
+  assert.equal(await webhook(receipt,2001),200);
+  assert.equal(await webhook(receipt.replace(nativeDigest,'0'.repeat(64))),200);
+  assert.equal((await runner.view(delivery.run,actor)).step,'wait');
+  assert.equal(await webhook(receipt.replace(/ stored$/,' uncertain')),200);
+  assert.equal((await state(delivery.run)).status,'uncertain');
+  await retry(delivery.command);
+  assert.equal(await tick(),false);
+  await expire(delivery.run);
+  assert.equal((await runner.view(delivery.run,actor)).step,'timeout');
+  assert.equal(await webhook(receipt),200);
+  assert.equal(await webhook(receipt),200);
+  assert.equal((await runner.view(delivery.run,actor)).step,'stored');
+  assert.deepEqual((await runner.history(delivery.run,actor)).filter(row=>row.step==='wait').map(row=>row.outcome),['timeout','late:stored']);
+  assert.equal(await tick(),false);
+
+  refuse=true;
+  const rejected=await start(document);
+  assert.equal(await runner.tick(),true);
+  assert.equal(await tick(),true);
+  assert.equal((await runner.view(rejected.run,actor)).step,'rejected');
+  refuse=false;
+
+  const find=await start(search);
+  assert.equal(await tick(),true);
+  const found=commands.at(-1)!;
+  assert.equal(found.command,find.command);
+  assert.equal(await webhook(found.text),200);
+  assert.equal(await runner.tick(),true);
+  assert.equal((await runner.view(find.run,actor)).step,'found');
+  const remote=JSON.parse(found.text.slice('filmobot.cinema/1 '.length));
+  remoteSearchId=remote.searchId;
+  snapshotExpiry=new Date(Date.now()+90_000);
+  const run=await runner.startPublished(select,actor,randomUUID());
+  allowSnapshotRun=run;
+  assert.ok(await runner.act(run,actor,'start','submit',{query:'Fixture'}));
+  assert.equal(await runner.tick(),true);
+  assert.equal(await runner.tick(),true);
+  assert.equal(new Date((await state(run)).deadline).getTime(),snapshotExpiry.getTime());
+  assert.equal(await tick(),true);
+  const chosen=commands.at(-1)!;
+  assert.equal(chosen.downloads,found.downloads+1);
+  assert.equal(Object.keys(chosen.files).length,1);
+  assert.equal(await webhook(chosen.text),200);
+  assert.equal((await runner.view(run,actor)).step,'stored');
+  assert.equal(await tick(),false);
+  assert.equal(documents.length,3);
 });

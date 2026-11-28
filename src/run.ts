@@ -22,7 +22,7 @@ async function main(args: string[]) {
       case 'show': if (a && b) return await runner.view(a,b); break;
       case 'history': if (a && b) return await runner.history(a,b); break;
       case 'act': if (a && b && c && d) return await runner.act(a,b,c,d,JSON.parse(json ?? '{}')); break;
-      case 'tick': return await runner.tick();
+      case 'tick': return await runner.tick() || await runner.telegram?.tick(runner.native) || false;
       case 'worker': {
         let stopping = false;
         let lastHeartbeat = 0;
@@ -46,6 +46,16 @@ async function main(args: string[]) {
             catch{console.error('Сбой worker очереди n8n.');await sleep(1000);}
           }
         })();
+        const transportLoop=(async()=>{
+          while (!controller.signal.aborted && runner.telegram) {
+            try {
+              if (!await runner.telegram.tick(runner.native,controller.signal)) await sleep(250);
+            } catch {
+              console.error('Сбой обработки очереди Telegram.');
+              await sleep(1000);
+            }
+          }
+        })();
         while (!stopping) {
           try {
             const worked = await runner.tick(controller.signal);
@@ -59,7 +69,7 @@ async function main(args: string[]) {
             await sleep(1000);
           }
         }
-        await Promise.all([queueLoop,probeLoop]);
+        await Promise.all([queueLoop,probeLoop,transportLoop]);
         return;
       }
     }
