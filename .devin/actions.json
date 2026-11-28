@@ -1,0 +1,12 @@
+[
+  {
+    "id": "rebuild",
+    "label": "Пересобрать и задеплоить",
+    "icon": "🔄",
+    "cmd": "bash /docker/jarvis.ai.kilop.ru/rebuild.sh",
+    "host": true,
+    "confirm": true,
+    "output": true,
+    "timeout": 600
+  }
+]
