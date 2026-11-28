@@ -1,9 +1,11 @@
 import htm from '/htm.js';
 import { WorkflowEditor } from '/editor.js';
 import { Access, UserDirectory } from '/account.js';
+import { WorkflowForm, WorkflowRun, runStatus } from '/workflow-run.js';
 const h = htm.bind(React.createElement);
 const {useState,useEffect,useRef} = React;
 const tg = window.Telegram?.WebApp;
+const cinemaId = 'cinema.search-and-download';
 const labels = {query:'Ожидает запроса',search:'Идёт поиск',found:'Идёт поиск',choose:'Выбор раздачи',enqueue:'Передаётся',submitted:'Передано',empty:'Ничего не найдено',cancelled:'Отменено',expired:'Выбор истёк',uncertain:'Требует сверки',failure:'Ошибка'};
 
 const trackerIssues = {
@@ -30,26 +32,6 @@ function outcomeText(code) {
   if (Object.hasOwn(trackerIssues,code)) return trackerIssues[code];
   const status=/^RUTOR_HTTP_(\d{3})$/.exec(code);
   return status ? 'RuTor вернул HTTP '+status[1] : code;
-}
-
-function WorkflowForm({run, busy, enabled, submit}) {
-  const [values,setValues]=useState({});
-  function value(field) {
-    const raw=Object.hasOwn(values,field.key)?values[field.key]:'';
-    return field.trim?raw.trim():raw;
-  }
-  const valid=run.fields.every(field=>{
-    const size=Array.from(value(field)).length;
-    return size>=(field.minLength??0) && size<=(field.maxLength??Infinity);
-  });
-  const cinema=run.fields.length===1 && run.fields[0].key==='query';
-  return h`<section className="panel"><h1>${run.title}</h1><form onSubmit=${e=>{
-    e.preventDefault();
-    if(valid && enabled && !busy)submit(Object.fromEntries(run.fields.map(f=>[f.key,value(f)])));
-  }}>
-    ${run.fields.map(f=>h`<label key=${f.key}>${f.label}<input type=${cinema?'search':'text'} placeholder=${cinema?'Например, Солярис':''}
-      value=${Object.hasOwn(values,f.key)?values[f.key]:''} onChange=${e=>{const text=e.target.value;setValues(v=>({...v,[f.key]:text}));}}/></label>`)}
-    <button className="primary" disabled=${busy || !enabled || !valid}>${cinema?'Найти раздачи':'Продолжить'}</button></form></section>`;
 }
 
 function ConnectionCheck({api,buildCommit}) {
@@ -104,6 +86,12 @@ function App({profile, api, logout}) {
   const [page,setPage] = useState('home');
   const [error,setError] = useState('');
   const [run,setRun] = useState(null);
+  const [familyRun,setFamilyRun] = useState(null);
+  const [catalog,setCatalog] = useState(null);
+  const [familyRuns,setFamilyRuns] = useState(null);
+  const [filter,setFilter] = useState('');
+  const [catalogError,setCatalogError] = useState('');
+  const familyStarts=useRef(new Map());
   const [recent,setRecent] = useState(null);
   const [cinema,setCinema]=useState(null);
   const cinemaEnabled=cinema?.enabled;
@@ -114,6 +102,23 @@ function App({profile, api, logout}) {
   const [expired,setExpired] = useState(false);
   const [slow,setSlow] = useState(false);
   const lock = useRef(false);
+
+  useEffect(()=>{
+    if(page!=='home' && page!=='runs')return;
+    let live=true;
+    api('workflows').then(rows=>{
+      if(live){setCatalog(rows);setCatalogError('');}
+    },cause=>{if(live)setCatalogError(cause.message);});
+    return ()=>{live=false;};
+  },[page,api]);
+  useEffect(()=>{
+    if(page!=='runs' || familyRun)return;
+    let live=true;
+    api('runs?'+new URLSearchParams({limit:'20',...(filter && {workflow:filter})})).then(rows=>{
+      if(live){setFamilyRuns(rows);setError('');}
+    },cause=>{if(live)setError(cause.message);});
+    return ()=>{live=false;};
+  },[page,filter,familyRun,api]);
 
   useEffect(() => {
     if (page!=='cinema' || run) return;
@@ -185,14 +190,15 @@ function App({profile, api, logout}) {
   },[run?.id,run?.step,run?.expiresAt]);
 
   function navigate(next) {
-    setRun(null); setJournal(null); setError(''); setRecent(null); setPage(next);
+    if(next==='home')setCatalog(null);
+    setRun(null); setFamilyRun(null); setFamilyRuns(null); setJournal(null); setError(''); setRecent(null); setPage(next);
   }
   useEffect(()=>{
     if(!tg?.initData || !tg.BackButton || page==='home' || editing) return;
-    const back=()=>{if(!lock.current)navigate(run?'cinema':'home');};
+    const back=()=>{if(!lock.current)navigate(run?'cinema':familyRun?'runs':'home');};
     tg.BackButton.show(); tg.BackButton.onClick(back);
     return ()=>{tg.BackButton.offClick(back);tg.BackButton.hide();};
-  },[run?.id,page]);
+  },[run?.id,familyRun?.id,page]);
 
   async function doAction(fn) {
     if(lock.current)return;
@@ -201,19 +207,61 @@ function App({profile, api, logout}) {
     finally{lock.current=false;setBusy(false);}
   }
   const open = id => doAction(async()=>{setRun(await api(id?'runs/'+id:'runs',id?undefined:{}));setJournal(null);});
+  const startFamily = workflow => doAction(async()=>{
+    const pending=familyStarts.current;
+    if(!pending.has(workflow))pending.set(workflow,crypto.randomUUID());
+    const next=await api('workflows/'+encodeURIComponent(workflow)+'/runs',{requestId:pending.get(workflow)});
+    pending.delete(workflow);
+    setFilter(workflow);
+    navigate('runs');
+    setFamilyRun(next);
+  });
+  const openFamily = id => doAction(async()=>{
+    const next=await api('runs/'+id);
+    if(next.workflow===cinemaId && !next.type) {
+      navigate('cinema');
+      setRun(next);
+    } else setFamilyRun(next);
+  });
+  const loadMore = () => doAction(async()=>{
+    const next=await api('runs?'+new URLSearchParams({limit:'20',after:familyRuns.next,...(filter && {workflow:filter})}));
+    setFamilyRuns({runs:[...familyRuns.runs,...next.runs],next:next.next});
+  });
   const act = (event,data={}) => doAction(async()=>setRun(await api('runs/'+run.id+'/actions',{step:run.step,event,data})));
   const button = (text,fn,secondary=false)=>h`<button disabled=${busy} className=${secondary?'secondary':'primary'} onClick=${fn}>${text}</button>`;
+  const cinemaCard=catalog?.find(item=>item.id===cinemaId);
   const check=admin && h`<${ConnectionCheck} api=${api} buildCommit=${profile.buildCommit}/>`;
   let content;
   if(admin && editing) content=h`<${WorkflowEditor} api=${api} leave=${()=>navigate('home')} telegram=${tg?.initData?tg:null}/>`;
   else if(admin && page==='users') content=h`<${UserDirectory} api=${api}/>`;
-  else if(page==='home') content=h`<section className="feature">
-      <div className="feature-copy"><h1>Кино</h1><p>Поиск фильмов и передача раздач в uTorrent.</p>
+  else if(page==='home') content=h`
+    ${catalog?.filter(item=>item.id!==cinemaId).map(item=>h`<section className="panel" key=${item.id}>
+      <h2>${item.title}</h2>${item.description && h`<p>${item.description}</p>`}<p>Версия ${item.revision}</p>
+      <button className="primary" disabled=${busy} onClick=${()=>startFamily(item.id)}>Запустить ${item.title}</button></section>`)}
+    ${cinemaCard && h`<section className="feature">
+      <div className="feature-copy"><h1>${cinemaCard.title}</h1><p>${cinemaCard.description || 'Поиск фильмов и передача раздач в uTorrent.'}</p>
+      <p>Версия ${cinemaCard.revision}</p>
       <button className="primary cinema-entry" onClick=${()=>navigate('cinema')}>Открыть Кино</button></div>
-      <img className="robot" src="/robot.jpg" alt="" /></section>
+      <img className="robot" src="/robot.jpg" alt="" /></section>`}
+    ${catalog===null && !catalogError && h`<p role="status">Загружаем сценарии…</p>`}
+    ${catalog?.length===0 && h`<p>Опубликованных сценариев пока нет.</p>`}
+    ${catalogError && h`<p role="alert" className="error">${catalogError}</p>`}
+    <button className="editor-entry" onClick=${()=>{setFilter('');navigate('runs');}}><strong>Мои запуски</strong><b aria-hidden="true">→</b></button>
     ${check}
     ${admin && h`<button className="editor-entry" onClick=${()=>navigate('editor')}><span aria-hidden="true">⑂</span><strong>Редактор workflow</strong><b aria-hidden="true">→</b></button>
       <button className="editor-entry" onClick=${()=>navigate('users')}><strong>Пользователи</strong><b aria-hidden="true">→</b></button>`}`;
+  else if(page==='runs' && familyRun) content=h`<${WorkflowRun} key=${familyRun.id} initial=${familyRun} api=${api}/>`;
+  else if(page==='runs') content=h`<section className="recent"><h1>Мои запуски</h1>
+    <label>Сценарий<select value=${filter} disabled=${busy} onChange=${event=>{setFamilyRuns(null);setFilter(event.target.value);}}>
+      <option value="">Все сценарии</option>
+      ${(catalog??[]).map(item=>h`<option key=${item.id} value=${item.id}>${item.title}</option>`)}</select></label>
+    ${familyRuns===null?h`<p role="status">Загружаем историю…</p>`:!familyRuns.runs.length?h`<p>Запусков пока нет.</p>`:
+      familyRuns.runs.map(item=>h`<button key=${item.id} disabled=${busy} className="row" onClick=${()=>openFamily(item.id)}>
+        <span><strong>${item.title ?? catalog?.find(workflow=>workflow.id===item.workflow)?.title ?? item.workflow}</strong>
+          <small>Версия ${item.revision} · ${new Date(item.createdAt).toLocaleString('ru-RU')}</small></span>
+        <span className="tag">${runStatus[item.status] ?? item.status}</span></button>`)}
+    ${familyRuns?.next && button('Загрузить ещё',loadMore,true)}
+  </section>`;
   else if(!run) content=h`<section className="feature">
       <div className="feature-copy"><h1>Кино</h1><p>${!cinema?'Проверяем доступность поиска…':cinema.canSend?'Найти фильм и передать раздачу в uTorrent.':cinemaEnabled?'Поиск раздач по названию фильма.':'Поиск недоступен.'}</p>
       <button className="primary" disabled=${busy || !cinemaEnabled} onClick=${()=>open()}>Найти фильм</button></div>
@@ -225,7 +273,7 @@ function App({profile, api, logout}) {
       <button key=${r.id} disabled=${busy} className="row" onClick=${()=>open(r.id)}>
         <span><strong>${r.query}</strong><small>${new Date(r.createdAt).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</small></span>
         <span className="tag">${labels[r.step] ?? 'В работе'}</span></button>`)}</section>`;
-  else if(run.fields) content=h`<${WorkflowForm} key=${run.id+':'+run.step} run=${run} busy=${busy} enabled=${cinemaEnabled} submit=${data=>act('submit',data)}/>`;
+  else if(run.fields) content=h`<${WorkflowForm} key=${run.id+':'+run.step} run=${run} busy=${busy} enabled=${cinemaEnabled} cinema=${run.fields.length===1 && run.fields[0].key==='query'} submit=${data=>act('submit',data)}/>`;
   else if(run.choices) content=h`<section className="panel"><h1>${run.title}</h1>
     <p>${expired?'Время выбора истекло. Обновляем статус…':cinema?.message ?? (run.executor==='filmobot'?'Раздачи нашёл Filmobot. Выбери одну для передачи в uTorrent.':'Выбранный файл .torrent будет передан в uTorrent.')}</p>
     ${run.choices.map(c=>h`<button key=${c.value} className="row" disabled=${busy || expired || !cinema?.canSend} onClick=${()=>act('select',{value:c.value})}>
@@ -247,6 +295,7 @@ function App({profile, api, logout}) {
     ${slow && h`<p>Результат можно открыть позже в истории.</p>`}</section>`;
   return h`<main className=${editing?'editor-main':''}><header><span className="brand"><i aria-hidden="true"></i>Jarvis</span>
     <nav aria-label="Навигация Jarvis">
+      ${familyRun && button('К запускам',()=>navigate('runs'),true)}
       ${run && button('К поискам',()=>navigate('cinema'),true)}
       ${page!=='home' && !editing && button('На главную',()=>navigate('home'),true)}
       ${logout && !editing && button('Выйти',()=>doAction(logout),true)}

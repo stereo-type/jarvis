@@ -1,4 +1,5 @@
 import htm from '/htm.js';
+import { NativeWorkflowEditor, PublicationRevisions } from '/native-editor.js';
 const h = htm.bind(React.createElement);
 const {useEffect, useRef, useState} = React;
 const types = {
@@ -32,7 +33,7 @@ function initialParams(type, operation) {
   }
 }
 
-function Canvas({graph, selected, select, move, disabled, zoom, linking, connect}) {
+function Canvas({graph, selected, select, move, disabled, zoom, linking, connect, outputs = portList}) {
   const drag = useRef(null);
   const offsetX = 28 - Math.min(0,...graph.nodes.map(n=>n.position[0]));
   const offsetY = 28 - Math.min(0,...graph.nodes.map(n=>n.position[1]));
@@ -41,7 +42,7 @@ function Canvas({graph, selected, select, move, disabled, zoom, linking, connect
   const byId = new Map(graph.nodes.map(n=>[n.id,n]));
   const lines = [];
   for (const source of graph.nodes) {
-    const names = portList(source);
+    const names = outputs(source);
     names.forEach((port,index)=>{
       const target = byId.get(source.on?.[port]);
       if (!target) return;
@@ -80,7 +81,10 @@ function Canvas({graph, selected, select, move, disabled, zoom, linking, connect
 
 export function WorkflowEditor({api, leave, telegram}) {
   const [workflows,setWorkflows]=useState([]);
+  const [creating,setCreating]=useState(false);
+  const [copySource,setCopySource]=useState(null);
   const [record,setRecord]=useState(null);
+  const [revisions,setRevisions]=useState([]);
   const [graph,setGraph]=useState(null);
   const [selected,setSelected]=useState('');
   const [zoom,setZoom]=useState(.8);
@@ -100,12 +104,13 @@ export function WorkflowEditor({api, leave, telegram}) {
   const lock=useRef(false), importFile=useRef(null);
   const node=graph?.nodes.find(n=>n.id===selected);
   const n8n=isN8n(graph);
+  const native=graph?.schemaVersion==='jarvis.workflow/v2';
   const running=run && ['queued','running'].includes(run.status);
   const endpoint=id=>'admin/workflows/'+encodeURIComponent(id);
   function install(doc, prefer) {
     setRecord(doc); setGraph(doc.graph); setDirty(false); setJson(null); setJsonError(''); setCustomPort('');setLinking('');
     setRun(null);setPollError('');pendingRun.current=null;
-    setSelected(doc.graph.nodes.some(n=>n.id===prefer)?prefer:doc.graph.entry);
+    setSelected(doc.graph.nodes.some(n=>(n.id??n.nodeId)===prefer)?prefer:doc.graph.entry);
   }
   useEffect(()=>{
     let live=true;
@@ -122,6 +127,12 @@ export function WorkflowEditor({api, leave, telegram}) {
     })().catch(e=>{if(live)setError(e.message);}).finally(()=>{if(live)setLoading(false);});
     return ()=>{live=false;document.title=previousTitle;};
   },[]);
+  useEffect(()=>{
+    if(!graph || native || n8n)return;
+    let live=true;
+    api(endpoint(graph.id)+'/revisions').then(rows=>{if(live)setRevisions(rows);},error=>{if(live)setError(error.message);});
+    return ()=>{live=false;};
+  },[graph?.id,native,n8n,record?.revision,record?.publishedRevision]);
   function mayLeave() { return !lock.current && (!dirty || window.confirm('Выйти без сохранения последних изменений?')); }
   function back() { if (mayLeave()) leave(); }
   useEffect(()=>{
@@ -185,7 +196,18 @@ export function WorkflowEditor({api, leave, telegram}) {
   }
   const cursor=doc=>({revision:doc.revision,version:doc.version});
   function remember(doc) {
-    setWorkflows(list=>[...list.filter(w=>w.id!==doc.graph.id),{id:doc.graph.id,title:doc.graph.title}]);
+    setWorkflows(list=>[...list.filter(w=>w.id!==doc.graph.id),doc]);
+  }
+  async function create(event) {
+    event.preventDefault();
+    const fields=new FormData(event.currentTarget);
+    const data={id:String(fields.get('id')).trim(),title:String(fields.get('title')).trim(),
+      description:String(fields.get('description')).trim(),schemaVersion:'jarvis.workflow/v2'};
+    await perform(async()=>{
+      const next=await api('admin/workflows',{...data,
+        ...(copySource && {graph:{...copySource,id:data.id,title:data.title}})});
+      remember(next);install(next);setCreating(false);setCopySource(null);
+    });
   }
   async function persist(publish) {
     let doc=record;
@@ -254,15 +276,28 @@ export function WorkflowEditor({api, leave, telegram}) {
   const disabled=busy || !!jsonError;
   const runDisabled=disabled || !record?.revision || dirty || !!record?.version || !!running;
   return h`<section className="workflow-editor"><div className="editor-heading"><div><h1>Редактор workflow</h1>
-    ${record && h`<p>${record.revision?'Версия '+record.revision:'До первой публикации'} · ${dirty?'Есть несохранённые изменения':record.version?'Сохранённый черновик':'Опубликовано'}</p>`}</div>
+    ${record && !native && h`<p>${record.revision?'Версия '+record.revision:'До первой публикации'} · ${dirty?'Есть несохранённые изменения':record.version?'Сохранённый черновик':'Опубликовано'}</p>`}</div>
     <button className="secondary" disabled=${busy} onClick=${back}>На главную</button></div>
-    <div className="graph-tools"><input hidden type="file" accept=".json,application/json" aria-label="Файл workflow JSON" ref=${importFile} onChange=${e=>{const file=e.target.files[0];e.target.value='';if(file && mayLeave())perform(()=>importGraph(file));}}/>
-    <button className="secondary" disabled=${busy || loading} onClick=${()=>importFile.current.click()}>Загрузить JSON (Jarvis / n8n)</button></div>
+    <div className="graph-tools">
+      <button className="secondary" disabled=${busy || loading} onClick=${()=>{if(mayLeave()){setCopySource(null);setCreating(true);}}}>Создать workflow</button>
+      ${native && h`<button className="secondary" disabled=${busy} onClick=${()=>{setCopySource(graph);setCreating(true);}}>Дублировать workflow</button>`}
+      ${!native && h`<input hidden type="file" accept=".json,application/json" aria-label="Файл workflow JSON" ref=${importFile} onChange=${e=>{const file=e.target.files[0];e.target.value='';if(file && mayLeave())perform(()=>importGraph(file));}}/>
+        <button className="secondary" disabled=${busy || loading} onClick=${()=>importFile.current.click()}>Загрузить JSON (Jarvis / n8n)</button>`}
+      ${graph && choices.length>1 && h`<label>Workflow<select value=${graph.id} disabled=${busy} onChange=${e=>{const id=e.target.value;if(mayLeave())perform(async()=>install(await api(endpoint(id))));}}>
+        ${choices.map(w=>h`<option key=${w.id} value=${w.id}>${w.title}</option>`)}</select></label>`}</div>
+    ${creating && h`<form className="panel" onSubmit=${create}><h2>${copySource?'Дублировать workflow':'Создать workflow'}</h2>
+      <label>ID workflow<input name="id" required maxLength="100" pattern="[A-Za-z][A-Za-z0-9_.\\-]*"/></label>
+      <label>Название нового workflow<input name="title" required maxLength="200" defaultValue=${copySource?.title??''}/></label>
+      <label>Описание нового workflow<textarea name="description" maxLength="2000" defaultValue=${copySource?record.description:''}/></label>
+      <div className="graph-tools"><button className="primary" disabled=${busy}>${copySource?'Создать копию':'Создать черновик'}</button>
+        <button type="button" className="secondary" disabled=${busy} onClick=${()=>{setCreating(false);setCopySource(null);}}>Отмена</button></div></form>`}
     ${error && h`<p role="alert" className="error">${error}</p>`}${message && h`<p role="status" className="editor-notice">${message}</p>`}
-    ${!graph && !error && !message && h`<p role="status">Загружаем граф…</p>`}
-    ${graph && h`<fieldset disabled=${busy} className="editor-body"><div className="graph-toolbar">
-      ${choices.length>1 && h`<label>Workflow<select value=${graph.id} onChange=${e=>{const id=e.target.value;if(mayLeave())perform(async()=>install(await api(endpoint(id))));}}>
-        ${choices.map(w=>h`<option key=${w.id} value=${w.id}>${w.title}</option>`)}</select></label>`}
+    ${loading && h`<p role="status">Загружаем граф…</p>`}
+    ${native && h`<${NativeWorkflowEditor} key=${graph.id} api=${api} endpoint=${endpoint(graph.id)} record=${record} graph=${graph}
+      dirty=${dirty} change=${change} Canvas=${Canvas} busy=${busy} perform=${perform}
+      announce=${setMessage} install=${doc=>{install(doc);remember(doc);}}
+      discard=${()=>perform(discard)}/>`}
+    ${graph && !native && h`<fieldset disabled=${busy} className="editor-body"><div className="graph-toolbar">
       <label>Название workflow<input value=${graph.title} onChange=${e=>{const title=e.target.value;change(g=>({...g,title}));}}/></label>
       ${!n8n && h`<label>Входной узел<select value=${graph.entry} onChange=${e=>{const entry=e.target.value;change(g=>({...g,entry}));}}>
         <option value="">Выбрать форму</option>${graph.nodes.filter(n=>n.type==='ui.form').map(n=>h`<option key=${n.id}>${n.id}</option>`)}</select></label>`}</div>
@@ -316,6 +351,11 @@ export function WorkflowEditor({api, leave, telegram}) {
       <details className="editor-files"><summary>Файл и версии</summary><div className="graph-tools">
         <button className="secondary" disabled=${!!jsonError} onClick=${download}>Скачать JSON</button>
         ${(record.revision>0 || record.version) && h`<button className="secondary" onClick=${()=>{if(mayLeave())perform(async()=>install(await api(endpoint(graph.id)),selected));}}>Открыть актуальную версию</button>`}
-        ${record.version && h`<button className="secondary" onClick=${()=>{if(window.confirm(record.revision?'Удалить черновик и открыть опубликованный граф?':'Удалить неопубликованный workflow?'))perform(discard);}}>Сбросить черновик</button>`}</div></details>
+        ${record.version && h`<button className="secondary" onClick=${()=>{if(window.confirm(record.revision?'Удалить черновик и открыть опубликованный граф?':'Удалить неопубликованный workflow?'))perform(discard);}}>Сбросить черновик</button>`}</div>
+        ${!n8n && h`<${PublicationRevisions} revisions=${revisions} disabled=${disabled || dirty}
+          activate=${revision=>perform(async()=>{
+            const next=await api(endpoint(graph.id)+'/publish',{publishedRevision:record.publishedRevision,revision});
+            install(next,selected);remember(next);setMessage('Активна версия '+revision+'.');
+          })}/>`}</details>
       </fieldset>`}</section>`;
 }

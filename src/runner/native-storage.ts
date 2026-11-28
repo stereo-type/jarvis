@@ -9,6 +9,7 @@ export async function migrateNative(client: PoolClient): Promise<void> {
     ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS native_incoming jsonb;
     ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS native_failure text;
     ALTER TABLE jarvis_runs ADD COLUMN IF NOT EXISTS native_result jsonb;
+    ALTER TABLE jarvis_attempts ADD COLUMN IF NOT EXISTS native_input jsonb;
     CREATE INDEX IF NOT EXISTS jarvis_native_due ON jarvis_runs(due) WHERE native AND status <> 'done';
 
     CREATE TABLE IF NOT EXISTS jarvis_native_commands (
@@ -39,7 +40,11 @@ export async function migrateNative(client: PoolClient): Promise<void> {
   `);
 }
 
-export type NativeTestSnapshot = NativeWorkflowSnapshot & { fixtureOutputs: Record<string, NativeOutput> };
+type FixtureChoice = { value: string; label: string; details?: Record<string, unknown> };
+export type NativeTestSnapshot = NativeWorkflowSnapshot & {
+  fixtureOutputs: Record<string, NativeOutput>;
+  fixtureChoices?: Record<string, readonly FixtureChoice[]>;
+};
 
 export type NativeRun = {
   id: string;
@@ -121,10 +126,11 @@ export async function activeWait(client: PoolClient, run: NativeRun): Promise<Na
 
 export async function logAttempt(
   client: PoolClient, run: NativeRun, operation: string, request: string, outcome: string | null, attempt = run.attempts,
+  input?: Record<string, unknown>,
 ): Promise<void> {
-  await client.query("INSERT INTO jarvis_attempts(request,run,step,operation,attempt,command,finished,outcome) " +
-    "VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7::text IS NULL THEN NULL ELSE clock_timestamp() END,$7)",
-    [request, run.id, run.step, operation, attempt, run.command, outcome]);
+  await client.query("INSERT INTO jarvis_attempts(request,run,step,operation,attempt,command,finished,outcome,native_input) " +
+    "VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7::text IS NULL THEN NULL ELSE clock_timestamp() END,$7,$8::jsonb)",
+    [request, run.id, run.step, operation, attempt, run.command, outcome, run.test_snapshot ? input ?? null : null]);
 }
 
 export async function finishAttempt(client: PoolClient, request: string, outcome: string, detail?: string): Promise<void> {

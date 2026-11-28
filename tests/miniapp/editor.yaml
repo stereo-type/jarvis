@@ -18,7 +18,7 @@ services:
       PGDATABASE: jarvis
       PGUSER: jarvis
       PGPASSWORD: fixture
-    command: ["node","--test","--test-concurrency=1","tests/miniapp/editor.test.ts","tests/miniapp/n8n.test.ts"]
+    command: ["node","--test","--test-concurrency=1","tests/miniapp/editor.test.ts","tests/miniapp/n8n.test.ts","tests/miniapp/native-editor.test.ts"]
     depends_on:
       app: { condition: service_healthy }
       worker: { condition: service_healthy }

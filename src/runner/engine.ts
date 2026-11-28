@@ -139,11 +139,13 @@ export class Runner {
   }
 
   async listRuns(actor: string, workflow: string | null, limit: number, after: string | null) {
-    const {rows} = await this.pool.query<{id: string}>(`SELECT id,workflow,revision,step,status,created_at AS "createdAt"
-      FROM jarvis_runs WHERE actor=$1 AND ($2::text IS NULL OR workflow=$2) AND resumed_run IS NULL AND test_snapshot IS NULL
-      AND ($4::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM jarvis_runs
+    const {rows} = await this.pool.query<{id: string}>(`SELECT r.id,r.workflow,r.revision,r.step,r.status,r.created_at AS "createdAt",
+      d.snapshot->'graph'->>'title' AS title
+      FROM jarvis_runs r JOIN jarvis_definitions d ON d.workflow=r.workflow AND d.revision=r.revision
+      WHERE r.actor=$1 AND ($2::text IS NULL OR r.workflow=$2) AND r.resumed_run IS NULL AND r.test_snapshot IS NULL
+      AND ($4::uuid IS NULL OR (r.created_at,r.id)<(SELECT created_at,id FROM jarvis_runs
         WHERE actor=$1 AND id=$4 AND test_snapshot IS NULL AND ($2::text IS NULL OR workflow=$2)))
-      ORDER BY created_at DESC,id DESC LIMIT $3`, [actor, workflow, limit + 1, after]);
+      ORDER BY r.created_at DESC,r.id DESC LIMIT $3`, [actor, workflow, limit + 1, after]);
     const runs = rows.slice(0, limit);
     return {runs, next: rows.length > limit ? runs.at(-1)!.id : null};
   }
@@ -189,8 +191,9 @@ export class Runner {
   async history(id: string, actor: string) {
     const run = await this.owned(id, actor);
     const canonical = run.native ? run.resumed_run ?? id : id;
-    const result = await this.pool.query(`SELECT request, command, step, operation, attempt, started, finished, outcome, detail
-      FROM jarvis_attempts WHERE run=$1 ORDER BY started,request`, [canonical]);
+    const result = await this.pool.query(`SELECT a.request, a.command, a.step, a.operation, a.attempt, a.started, a.finished, a.outcome, a.detail, a.native_input AS input,
+      CASE WHEN r.test_snapshot IS NOT NULL AND r.outputs->a.step->>'port'=a.outcome THEN r.outputs->a.step->'value' END AS output
+      FROM jarvis_attempts a JOIN jarvis_runs r ON r.id=a.run WHERE a.run=$1 ORDER BY a.started,a.request`, [canonical]);
     return result.rows;
   }
 
@@ -270,12 +273,12 @@ export class Runner {
     return fields;
   }
 
-  async act(id: string, actor: string, step: string, event: string, data: Record<string, unknown> = {}) {
+  async act(id: string, actor: string, step: string, event: string, data: Record<string, unknown> = {}, stepId?: string) {
     let run = await this.owned(id, actor);
     if (run.native) {
       if (run.resumed_run) run = await this.owned(run.resumed_run, actor);
       try {
-        return await this.native.act(run.id, actor, step, event, data);
+        return await this.native.act(run.id, actor, step, event, data, stepId);
       } catch (error) {
         if (error instanceof NativeInvalidAction) throw new InvalidAction(error.message);
         throw error;

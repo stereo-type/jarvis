@@ -4,13 +4,12 @@ const h = htm.bind(React.createElement);
 const { useEffect, useRef, useState } = React;
 const cacheKey = 'jarvis.session';
 
-async function request(path, data, token) {
+async function request(path, data, token, method = data === undefined ? "GET" : "POST") {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
-  const init = { headers, credentials: token ? 'omit' : 'same-origin', mode: 'same-origin' };
+  const init = { method, headers, credentials: token ? 'omit' : 'same-origin', mode: 'same-origin' };
   if (data !== undefined) {
     headers['Content-Type'] = 'application/json';
-    init.method = 'POST';
     init.body = JSON.stringify(data);
   }
   const response = await fetch('/api/' + path, init);
@@ -116,9 +115,9 @@ export function Access({ telegram, render }) {
     };
   }, [telegram]);
   if (session) {
-    async function api(path, data) {
+    async function api(path, data, method) {
       if (current.current !== session) throw new Error('Сеанс завершён.');
-      try { return await request(path, data, session.token); }
+      try { return await request(path, data, session.token, method); }
       catch (error) {
         if (error.status === 401 && current.current === session) install(null, error.message);
         throw error;

@@ -21,3 +21,11 @@
 .editor-files summary{cursor:pointer;color:var(--muted)}.editor-notice{color:var(--ink);margin-bottom:12px}.workflow-editor .error{margin:10px 0}
 .workflow-run{margin:18px 0;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}.workflow-run h2{font-size:18px}.workflow-run p{margin:8px 0}.run-trace{max-height:260px;overflow:auto;padding-inline-start:30px}.run-trace li{padding:3px 0;overflow-wrap:anywhere}
 @media(max-width:640px){.graph-toolbar,.inspector-grid{grid-template-columns:1fr}.graph-tools{gap:8px}.graph-tools>label{flex:1 1 100px}.graph-tools>button{min-height:40px}.editor-heading .secondary{min-height:36px;padding:6px 10px}.editor-save{align-items:stretch}.editor-save button{flex:1}.editor-main{padding-inline:12px}}
+
+.workflow-editor .binding{display:grid;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.workflow-editor .binding label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px}
+.workflow-editor .binding input[type=checkbox]{width:auto;margin:0}
+.workflow-editor textarea[maxlength="2000"]{min-height:70px;font:inherit}
+.workflow-editor .port-row ul{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+.workflow-run pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.workflow-run .panel{margin:12px 0}

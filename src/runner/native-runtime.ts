@@ -79,15 +79,28 @@ export class NativeRuntime {
     this.#operations = new Map(registrations.map(entry => [operationKey(entry.operation), entry]));
   }
 
-  async startTest(graph: unknown, actor: string, fixtures: Readonly<Record<string, NativeOutput>> = {}): Promise<string> {
+  async startTest(
+    graph: unknown, actor: string, fixtures: Readonly<Record<string, NativeOutput>> = {},
+    choices: Readonly<Record<string, readonly NativeChoice[]>> = {},
+  ): Promise<string> {
     const compiled = compileNativeWorkflow(graph, this.registry);
     const fixtureOutputs = Object.fromEntries(Object.entries(fixtures).map(([nodeId, fixture]) => {
       const node = compiled.nodes.get(nodeId);
       if (!node || (!node.operation && node.node.type !== 'data.snapshot' && node.definition.wait !== 'event') || !node.transitions.has(fixture.port))
         throw new NativeInvalidAction('Неизвестный fixture для узла ' + nodeId);
-      return [nodeId, outputData(node, fixture.port, fixture.value)];
+      try {
+        return [nodeId, outputData(node, fixture.port, fixture.value)];
+      } catch {
+        throw new NativeInvalidAction('Некорректный результат fixture для узла ' + nodeId);
+      }
     }));
-    const snapshot: NativeTestSnapshot = { ...snapshotNativeWorkflow(compiled), fixtureOutputs };
+    const fixtureChoices = Object.fromEntries(Object.entries(choices).map(([nodeId, values]) => {
+      if (compiled.nodes.get(nodeId)?.node.type !== 'ui.choice' ||
+          new Set(values.map(choice => choice.value)).size !== values.length)
+        throw new NativeInvalidAction('Некорректные варианты выбора для узла ' + nodeId);
+      return [nodeId, values];
+    }));
+    const snapshot: NativeTestSnapshot = { ...snapshotNativeWorkflow(compiled), fixtureOutputs, fixtureChoices };
     if (Buffer.byteLength(JSON.stringify(snapshot)) > maxDataSize) throw new NativeInvalidAction('Снимок теста слишком велик');
     const id = randomUUID();
     await this.#pool.query(`INSERT INTO jarvis_runs
@@ -169,11 +182,11 @@ export class NativeRuntime {
     }
   }
 
-  async act(id: string, actor: string, step: string, event: string, data: Record<string, unknown>): Promise<boolean> {
+  async act(id: string, actor: string, step: string, event: string, data: Record<string, unknown>, stepId = data.stepId): Promise<boolean> {
     return transaction(this.#pool, async db => {
       const run = await lockedRun(db, id);
       if (!run || run.actor !== actor) throw new NativeInvalidAction('Запуск не найден');
-      if (run.step !== step || (data.stepId !== undefined && data.stepId !== run.command)) return false;
+      if (run.step !== step || (stepId !== undefined && stepId !== run.command)) return false;
       if (run.status === 'done' && event === 'cancel') {
         const result = await db.query(`UPDATE jarvis_native_waits SET status='cancelled'
           WHERE run=$1 AND after_timeout=$2 AND status='timed_out' AND late IS NOT NULL`, [id, run.command]);
@@ -216,14 +229,19 @@ export class NativeRuntime {
           return false;
         }
       }
-      await logAttempt(db, run, node.node.type, randomUUID(), output.port, 1);
+      await logAttempt(db, run, node.node.type, randomUUID(), output.port, 1, output.value);
       await advance(db, run, compiled, node, output, this.#options.readSetting);
       return true;
     });
   }
 
   async #choices(run: NativeRun, node: CompiledNativeNode): Promise<readonly NativeChoice[]> {
-    if (!this.#options.selection || run.test_snapshot || (run.expires && run.expires.getTime() <= Date.now())) return [];
+    if (run.expires && run.expires.getTime() <= Date.now()) return [];
+    if (run.test_snapshot) {
+      const choices = run.test_snapshot.fixtureChoices;
+      return choices && Object.hasOwn(choices,node.node.nodeId) ? choices[node.node.nodeId]! : [];
+    }
+    if (!this.#options.selection) return [];
     const { snapshotId } = readInput(run, node, this.#options.readSetting);
     return this.#options.selection.choices({ snapshotId: snapshotId as string, actorId: run.actor, runId: run.id });
   }
@@ -323,7 +341,7 @@ export class NativeRuntime {
         await failRun(db, run, 'BLOCK_HANDLER_UNKNOWN');
         return;
     }
-    await logAttempt(db, run, type, randomUUID(), output.port, 1);
+    await logAttempt(db, run, type, randomUUID(), output.port, 1, input);
     await advance(db, run, compiled, node, output, this.#options.readSetting);
   }
 
@@ -341,7 +359,10 @@ export class NativeRuntime {
       const fixture = Object.hasOwn(run.test_snapshot.fixtureOutputs, run.step)
         ? run.test_snapshot.fixtureOutputs[run.step] : undefined;
       if (!fixture) return fail('FIXTURE_REQUIRED');
-      await logAttempt(db, claimed, operation, request, fixture.port);
+      let input: Record<string, unknown> | undefined;
+      try { input = readInput(run, node, this.#options.readSetting); }
+      catch { /* A fixture can represent an operation without configuring its real environment. */ }
+      await logAttempt(db, claimed, operation, request, fixture.port, claimed.attempts, input);
       await advance(db, run, compiled, node, fixture, this.#options.readSetting);
       return { progressed: true as const };
     }

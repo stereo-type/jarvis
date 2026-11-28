@@ -9,6 +9,8 @@ import type { WorkflowEditor } from '../editor.ts';
 import type { QueueJobs } from '../n8n/jobs.ts';
 import { checkSecret, receiptPath, type CinemaStatus } from '../cinema/webhook.ts';
 import type { CinemaProbe } from '../cinema/probe.ts';
+import { NativeInvalidAction } from '../runner/native-runtime.ts';
+import { WorkflowCompileError } from '../config/workflow-v2.ts';
 
 const cinema = 'cinema.search-and-download';
 const assets = new Map<string, [string, string]>([
@@ -16,6 +18,8 @@ const assets = new Map<string, [string, string]>([
   ['/account.js', ['web/account.js','text/javascript']],
   ['/app.js', ['web/app.js','text/javascript']],
   ['/editor.js', ['web/editor.js','text/javascript']],
+  ['/native-editor.js', ['web/native-editor.js','text/javascript']],
+  ['/workflow-run.js', ['web/workflow-run.js','text/javascript']],
   ['/editor.css', ['web/editor.css','text/css']],
   ['/style.css', ['web/style.css','text/css']],
   ['/robot.jpg', ['web/assets/jarvis-robot-640x360.jpg','image/jpeg']],
@@ -63,7 +67,7 @@ function checkBrowserWrite(req:IncomingMessage) {
 
 export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAuth>, accounts: Accounts, healthy: () => Promise<unknown>, cinemaStatus: ()=>CinemaStatus, editor: WorkflowEditor, admins: ReadonlySet<string>, jobs:QueueJobs, receiptSecret = '',probe?:CinemaProbe, buildCommit: string | null = null) {
   const connections = new ConnectionResolver();
-  const action = z.object({ step:z.string().min(1), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
+  const action = z.object({ step:z.string().min(1), stepId:z.string().uuid().optional(), event:z.enum(['submit','select','cancel']), data:z.record(z.unknown()).default({}) }).strict();
   const startRequest = z.object({requestId:z.string().uuid()}).strict();
   const runPage = z.object({
     workflow:z.string().regex(/^[A-Za-z][\w.-]*$/).max(100).nullable(),
@@ -123,7 +127,16 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         if (!canEdit) throw new HttpError(403,'Доступно только администратору Jarvis.');
         if (req.method==='GET') return json(res,200,path==='/api/credentials' ? connections.catalog() : connections.list());
       }
-      const adminRoutes=['/api/users','/api/cinema/ping','/api/admin'];
+      const adminRoutes=['/api/users','/api/cinema/ping','/api/admin','/api/block-types','/api/capabilities','/api/provider-definitions'];
+      if (path==='/api/block-types' || path==='/api/capabilities' || path==='/api/provider-definitions') {
+        if (!canEdit) throw new HttpError(403,'Доступно только администратору Jarvis.');
+        if (req.method==='GET') {
+          const registry=runner.native.registry;
+          if (path==='/api/block-types') return json(res,200,registry.blocks());
+          if (path==='/api/provider-definitions') return json(res,200,registry.operations());
+          return json(res,200,[...new Set([...registry.blocks(),...registry.operations()].flatMap(entry=>entry.capabilities))].sort());
+        }
+      }
       if (!canEdit && adminRoutes.some(prefix=>path===prefix || path.startsWith(prefix+'/')))
         throw new HttpError(403,'Доступно только администратору Jarvis.');
       if (path==='/api/users' && req.method==='GET') return json(res,200,await accounts.list());
@@ -165,14 +178,14 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
         const adminPath=path.replace(/^\/api\/workflows\//,'/api/admin/workflows/');
         if (adminPath==='/api/admin/workflows') {
           if (req.method==='GET') return json(res,200,await editor.list());
-          if (req.method==='POST') return json(res,201,await editor.create(await body(req)));
+          if (req.method==='POST') return json(res,201,await editor.create(await body(req,524288)));
         }
         if (adminPath==='/api/admin/workflows/import-n8n' && req.method==='POST')
           return json(res,200,{...await editor.import(await body(req,524288)),liveEnabled:jobs.liveEnabled});
         const queueRun=/^\/api\/admin\/workflows\/(n8n\.[\w-]+)\/runs\/([\w-]+)$/.exec(adminPath);
         if (queueRun && req.method==='GET' && z.string().uuid().safeParse(queueRun[2]).success)
           return json(res,200,await jobs.view(queueRun[1]!,actor,queueRun[2]!));
-        const match=/^\/api\/admin\/workflows\/([A-Za-z][\w.-]*)(?:\/(draft|validate|publish|unpublish|discard|revisions|run))?(?:\/([1-9]\d{0,8}))?$/.exec(adminPath);
+        const match=/^\/api\/admin\/workflows\/([A-Za-z][\w.-]*)(?:\/(draft|validate|publish|unpublish|discard|revisions|test-runs|run))?(?:\/([1-9]\d{0,8}))?$/.exec(adminPath);
         if (match && (!match[3] || match[2]==='revisions')) {
           const workflow=match[1]!;
           const op=match[2];
@@ -182,6 +195,21 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
             if (op==='revisions') return json(res,200,await editor.revisions(workflow,revision ? Number(revision) : undefined));
           }
           if (!op && req.method==='PATCH') return json(res,200,await editor.update(workflow,await body(req)));
+          if (op==='test-runs' && req.method==='POST') {
+            const input=z.object({graph:z.unknown().optional(),fixtures:z.record(z.object({
+              port:z.string(),value:z.record(z.unknown()),
+            }).strict()).default({}),choices:z.record(z.array(z.object({
+              value:z.string().min(1),label:z.string().min(1),details:z.record(z.unknown()).optional(),
+            }).strict().transform(({value,label,details})=>({value,label,...(details && {details})}))).max(100)).default({})})
+              .strict().parse(await body(req,524288));
+            const draft=await editor.read(workflow);
+            const graph=input.graph ?? draft.graph;
+            if (draft.graph.schemaVersion!=='jarvis.workflow/v2' ||
+                !z.object({id:z.literal(workflow),schemaVersion:z.literal('jarvis.workflow/v2')}).safeParse(graph).success)
+              throw new HttpError(400,'Выберите нативный граф с совпадающим ID.');
+            const id=await runner.native.startTest(graph,actor,input.fixtures,input.choices);
+            return json(res,201,await runner.view(id,actor));
+          }
           if (op==='run' && req.method==='POST') return json(res,202,await jobs.start(workflow,actor,await body(req)));
           if (op==='validate' && req.method==='POST') return json(res,200,await editor.validate(workflow,await body(req,524288)));
           if (op==='unpublish' && req.method==='POST') return json(res,200,await editor.changePublication(workflow,actor,'unpublish',await body(req)));
@@ -230,7 +258,7 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
               return json(res,200,await runner.view(current,actor));
             }
           }
-          await runner.act(id,actor,input.step,input.event,input.data);
+          await runner.act(id,actor,input.step,input.event,input.data,input.stepId);
           return json(res,200,await runner.view(id,actor));
         }
       }
@@ -238,6 +266,9 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
     } catch (error) {
       if (error instanceof HttpError) return json(res,error.status,{error:error.message});
       if (error instanceof RunNotFound || error instanceof WorkflowNotPublished) return json(res,404,{error:error.message});
+      if (error instanceof WorkflowCompileError) return json(res,422,{error:error.message,
+        nodeId:error.nodeId,port:error.port,field:error.field});
+      if (error instanceof NativeInvalidAction) return json(res,400,{error:error.message});
       if (error instanceof InvalidAction || error instanceof z.ZodError) return json(res,400,{error:'Проверьте введённые данные.'});
       console.error('Ошибка запроса Mini App', {method:req.method, type:error instanceof Error ? error.name : 'unknown'});
       json(res,500,{error:'Jarvis временно недоступен. Попробуйте ещё раз.'});
