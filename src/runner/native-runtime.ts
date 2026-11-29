@@ -11,7 +11,7 @@ import {
   type CommandIntent, type NativeRun, type NativeTestSnapshot, type NativeWait,
 } from './native-storage.ts';
 import {
-  advance, compileRun, failRun, openWait, outputData, processWait, readInput, type ReadSetting,
+  advance, compileRun, failRun, openWait, outputData, processWait, readInput, type ReadSetting, type ResolveWaitTimeout,
 } from './native-transitions.ts';
 
 export type NativeOperationResult = { kind: 'output'; port: string; value: Record<string, unknown>; detail?: string }
@@ -27,6 +27,7 @@ export type NativeOperationContext = NativeStepContext<Record<string, never>> & 
 
 export type NativeOperationRegistration = {
   operation: WorkflowOperation;
+  resolveTimeout?: ResolveWaitTimeout;
   expect?: (
     node: CompiledNativeNode, input: Readonly<Record<string, unknown>>,
   ) => { event: string; timeoutMs: number } | undefined;
@@ -40,7 +41,9 @@ export type NativeSelectionAdapter = {
   save(
     node: CompiledNativeNode, input: Readonly<Record<string, unknown>>, context: NativeOperationContext,
   ): NativeOperationResult | Promise<NativeOperationResult>;
-  choices(scope: { snapshotId: string; actorId: string; runId: string }): Promise<readonly NativeChoice[]>;
+  choices(
+    scope: { snapshotId: string; actorId: string; runId: string }, db: Pick<PoolClient, 'query'>,
+  ): Promise<readonly NativeChoice[]>;
 };
 
 export type NativeRuntimeOptions = {
@@ -153,7 +156,7 @@ export class NativeRuntime {
           AND ((status='open' AND generation=$4) OR (status='timed_out' AND after_timeout=$4))`,
       [run.id, command, event, run.command]);
       const wait = waits.rows[0];
-      if (wait) await processWait(db, run, wait, compiled, this.#options.readSetting);
+      if (wait) await this.#processWait(db, run, wait, compiled);
       return 'accepted';
     });
   }
@@ -197,7 +200,7 @@ export class NativeRuntime {
       const node = compiled.nodes.get(step)!;
       const wait = await activeWait(db, run);
       if (wait?.deadline && wait.deadline.getTime() <= Date.now()) {
-        await processWait(db, run, wait, compiled, this.#options.readSetting);
+        await this.#processWait(db, run, wait, compiled);
         return false;
       }
       let output: NativeOutput | undefined;
@@ -212,7 +215,7 @@ export class NativeRuntime {
         } else if (event === 'cancel' && node.transitions.has('cancel')) {
           output = outputData(node, 'cancel', {});
         } else if (node.node.type === 'ui.choice' && event === 'select') {
-          const choices = await this.#choices(run, node);
+          const choices = await this.#choices(run, node, db);
           if (!choices.some(choice => choice.value === data.value)) throw new NativeInvalidAction('Недопустимое значение выбора');
           const input = readInput(run, node, this.#options.readSetting);
           output = outputData(node, 'select', { snapshotId: input.snapshotId, value: data.value });
@@ -225,7 +228,7 @@ export class NativeRuntime {
         const changed = await db.query(`UPDATE jarvis_native_waits SET status=$2 WHERE generation=$1
           AND (deadline IS NULL OR deadline>clock_timestamp())`, [wait.generation, event === 'cancel' ? 'cancelled' : 'answered']);
         if (!changed.rowCount) {
-          await processWait(db, run, wait, compiled, this.#options.readSetting);
+          await this.#processWait(db, run, wait, compiled);
           return false;
         }
       }
@@ -235,7 +238,7 @@ export class NativeRuntime {
     });
   }
 
-  async #choices(run: NativeRun, node: CompiledNativeNode): Promise<readonly NativeChoice[]> {
+  async #choices(run: NativeRun, node: CompiledNativeNode, db: Pick<PoolClient, 'query'> = this.#pool): Promise<readonly NativeChoice[]> {
     if (run.expires && run.expires.getTime() <= Date.now()) return [];
     if (run.test_snapshot) {
       const choices = run.test_snapshot.fixtureChoices;
@@ -243,7 +246,7 @@ export class NativeRuntime {
     }
     if (!this.#options.selection) return [];
     const { snapshotId } = readInput(run, node, this.#options.readSetting);
-    return this.#options.selection.choices({ snapshotId: snapshotId as string, actorId: run.actor, runId: run.id });
+    return this.#options.selection.choices({ snapshotId: snapshotId as string, actorId: run.actor, runId: run.id }, db);
   }
 
   async tick(workerSignal?: AbortSignal): Promise<boolean> {
@@ -257,7 +260,7 @@ export class NativeRuntime {
       if (run.status === 'waiting') {
         const wait = await activeWait(db, run);
         if (!wait) throw new Error('Ожидание запуска отсутствует');
-        await processWait(db, run, wait, compiled, this.#options.readSetting);
+        await this.#processWait(db, run, wait, compiled);
         return { progressed: true as const };
       }
       const node = compiled.nodes.get(run.step)!;
@@ -270,6 +273,15 @@ export class NativeRuntime {
     if (!work) return false;
     if ('intent' in work && work.intent) await this.#executeOperation(work.run, work.compiled, work.node, work.intent, work.request, workerSignal);
     return true;
+  }
+
+  #processWait(db: PoolClient, run: NativeRun, wait: NativeWait, compiled: CompiledNativeWorkflow) {
+    return processWait(db, run, wait, compiled, this.#options.readSetting, async (client, commandId) => {
+      const { rows } = await client.query<{ node: string }>(
+        'SELECT node FROM jarvis_native_commands WHERE command=$1 AND run=$2', [commandId, run.id]);
+      const source = rows[0] && compiled.nodes.get(rows[0].node)?.operation;
+      return source && this.#operations.get(operationKey(source))?.resolveTimeout?.(client, commandId);
+    });
   }
 
   async #runBuiltin(db: PoolClient, run: NativeRun, compiled: CompiledNativeWorkflow, node: CompiledNativeNode) {
@@ -302,7 +314,7 @@ export class NativeRuntime {
         return;
       case 'ui.choice': {
         const wait = await openWait(db, run, 'ui', new Date(input.expiresAt as string));
-        await processWait(db, { ...run, status: 'waiting' }, wait, compiled, this.#options.readSetting);
+        await this.#processWait(db, { ...run, status: 'waiting' }, wait, compiled);
         return;
       }
       case 'wait.timer':
@@ -333,7 +345,7 @@ export class NativeRuntime {
         const deadline = new Date(Math.min(intent.deadline.getTime(), Date.now() + (config.timeoutMs as number)));
         const late = (config.lateReply ?? null) as 'resume' | 'reconcile' | null;
         const wait = await openWait(db, run, 'event', deadline, intent.command, intent.event, late);
-        await processWait(db, { ...run, status: 'waiting' }, wait, compiled, this.#options.readSetting);
+        await this.#processWait(db, { ...run, status: 'waiting' }, wait, compiled);
         return;
       }
       default:

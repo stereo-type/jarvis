@@ -232,6 +232,7 @@ export function WorkflowEditor({api, leave, telegram}) {
       const doc=await api('admin/workflows/import-n8n',loaded);
       install(doc);setDirty(true);setMessage('Workflow n8n импортирован. Сохраните черновик или опубликуйте версию.');return;
     }
+    if(native)throw Error('Выберите JSON экспорта n8n.');
     if(!graph || loaded?.id!==graph.id || loaded.schemaVersion!==graph.schemaVersion || typeof loaded.entry!=='string' || typeof loaded.title!=='string' ||
       !Array.isArray(loaded.nodes) || loaded.nodes.length>300 || !loaded.nodes.every(n=>n && typeof n.id==='string' && (n8n?
         typeof n.type==='string' && n.type.startsWith('n8n.') && typeof n.name==='string' && n.parameters && typeof n.parameters==='object' && !Array.isArray(n.parameters)
@@ -281,8 +282,8 @@ export function WorkflowEditor({api, leave, telegram}) {
     <div className="graph-tools">
       <button className="secondary" disabled=${busy || loading} onClick=${()=>{if(mayLeave()){setCopySource(null);setCreating(true);}}}>Создать workflow</button>
       ${native && h`<button className="secondary" disabled=${busy} onClick=${()=>{setCopySource(graph);setCreating(true);}}>Дублировать workflow</button>`}
-      ${!native && h`<input hidden type="file" accept=".json,application/json" aria-label="Файл workflow JSON" ref=${importFile} onChange=${e=>{const file=e.target.files[0];e.target.value='';if(file && mayLeave())perform(()=>importGraph(file));}}/>
-        <button className="secondary" disabled=${busy || loading} onClick=${()=>importFile.current.click()}>Загрузить JSON (Jarvis / n8n)</button>`}
+      <input hidden type="file" accept=".json,application/json" aria-label=${native?'Файл экспорта n8n':'Файл workflow JSON'} ref=${importFile} onChange=${e=>{const file=e.target.files[0];e.target.value='';if(file && mayLeave())perform(()=>importGraph(file));}}/>
+      <button className="secondary" disabled=${busy || loading} onClick=${()=>importFile.current.click()}>${native?'Загрузить JSON n8n':'Загрузить JSON (Jarvis / n8n)'}</button>
       ${graph && choices.length>1 && h`<label>Workflow<select value=${graph.id} disabled=${busy} onChange=${e=>{const id=e.target.value;if(mayLeave())perform(async()=>install(await api(endpoint(id))));}}>
         ${choices.map(w=>h`<option key=${w.id} value=${w.id}>${w.title}</option>`)}</select></label>`}</div>
     ${creating && h`<form className="panel" onSubmit=${create}><h2>${copySource?'Дублировать workflow':'Создать workflow'}</h2>

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import pg from 'pg';
 
 const origin = 'http://localhost:8080';
 assert.equal((await fetch(origin + '/health')).status,200);
@@ -49,6 +51,37 @@ const expectedCommit=process.argv[2];
 assert.match(expectedCommit,/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 assert.deepEqual(await (await profile()).json(),{telegramUserId:'43',role:'admin',canEdit:true,buildCommit:expectedCommit});
 console.log('Запущенный образ сообщает коммит checkout:', expectedCommit);
+
+const catalogResponse = await fetch(origin+'/api/credentials',{headers:{cookie}});
+assert.equal(catalogResponse.status,200);
+const catalog = await catalogResponse.json();
+assert.deepEqual(catalog.entries.find(entry=>entry.name==='JARVIS_CFG_CINEMA__SEARCH_LIMIT'),{
+  kind:'CFG',group:'CINEMA',field:'SEARCH_LIMIT',name:'JARVIS_CFG_CINEMA__SEARCH_LIMIT',present:true,value:'3',
+});
+assert.deepEqual(catalog.entries.find(entry=>entry.name==='JARVIS_CRED_TEST__API_KEY'),{
+  kind:'CRED',group:'TEST',field:'API_KEY',name:'JARVIS_CRED_TEST__API_KEY',present:true,
+});
+assert.doesNotMatch(JSON.stringify(catalog),/deploy-credential-sentinel|APP_TELEGRAM_BOT_TOKEN/);
+
+const inputResponse = await fetch(origin+'/api/runs/'+cinemaRun.id+'/actions',{
+  method:'POST',headers,body:JSON.stringify({step:cinemaRun.step,stepId:cinemaRun.stepId,event:'submit',data:{query:'Проверка лимита'}}),
+});
+assert.equal(inputResponse.status,200);
+const pool = new pg.Pool();
+try {
+  let input;
+  for (let attempt=0; attempt<80 && !input; attempt++) {
+    const result=await pool.query('SELECT input FROM jarvis_native_commands WHERE run=$1 AND node=$2',[cinemaRun.id,'search']);
+    input=result.rows[0]?.input;
+    if(!input)await sleep(100);
+  }
+  assert.equal(input?.limit,3,'Worker uses the configured limit at the search operation boundary');
+  assert.equal(input.query,'Проверка лимита');
+} finally {
+  await pool.end();
+}
+console.log('Деплой передаёт открытые настройки и метаданные credential, worker выбирает лимит 3.');
+
 assert.equal(cli('reset').status,0);
 assert.equal((await profile()).status,401);
 assert.equal((await signIn(match[2])).status,401);

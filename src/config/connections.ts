@@ -14,6 +14,9 @@ export function workflowEnvReference(name: string, expected?: WorkflowEnvKind): 
 }
 
 export const familyTelegramConnection = 'telegram-family';
+const familyTelegram = {
+  id: familyTelegramConnection, provider: 'telegram', title: 'Telegram семьи', operationProviders: ['telegram', 'filmobot'],
+};
 
 const telegramFields = {
   token: 'JARVIS_CRED_TELEGRAM__BOT_TOKEN',
@@ -48,9 +51,14 @@ export class ConnectionResolver {
     return { entries, diagnostics };
   }
 
+  operationProviders(id: string): readonly string[] | undefined {
+    return id === familyTelegram.id ? familyTelegram.operationProviders : undefined;
+  }
+
   list() {
+    const {id, provider, title}=familyTelegram;
     return [{
-      id: familyTelegramConnection, provider: 'telegram', title: 'Telegram семьи',
+      id, provider, title,
       credential: { name: telegramFields.token, present: this.credential(telegramFields.token) !== undefined },
       settings: { peer: telegramFields.peer, username: telegramFields.username },
       ready: this.telegram() !== undefined,

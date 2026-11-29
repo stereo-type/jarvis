@@ -1,6 +1,6 @@
 import { installCinema, cinemaWorkflowId } from '../../src/cinema/install.ts';
 import { NativeCinemaLocal } from '../../src/cinema/native-local.ts';
-import { nativeLocalRegistrations } from '../../src/cinema/native-options.ts';
+import { nativeCinemaOptions } from '../../src/cinema/native-options.ts';
 import { NativeCinemaTelegram, type NativeCinemaTransferSources } from '../../src/cinema/native-telegram.ts';
 import { NativeRuntime } from '../../src/runner/native-runtime.ts';
 import type { NativeNode, NativeWorkflow } from '../../src/config/workflow-v2.ts';
@@ -675,7 +675,8 @@ test('установленный граф Кино воспроизводит л
   };
   function fresh() {
     const telegram=new NativeCinemaTelegram(pool,local,env,transport);
-    const native=new NativeRuntime(pool,{operations:[...nativeLocalRegistrations(local),...telegram.registrations()],selection:local});
+    const options=nativeCinemaOptions(pool,env,local);
+    const native=new NativeRuntime(pool,{...options,operations:[...(options.operations ?? []),...telegram.registrations()]});
     const oldCinema=new CinemaBridge(pool,env,{search,download,send:transport.sendDocument});
     return new Runner(pool,env,oldCinema,native,telegram);
   }
@@ -824,6 +825,50 @@ test('установленный граф Кино воспроизводит л
   await age(expired.id,'ui');
   assert.equal((await api(expired.path)).step,'expired');
   assert.equal(await send(),false);
+
+
+  await t.test('K11.7: личный журнал сохраняет безопасную причину fallback после HTTP 503 на обоих зеркалах',async()=>{
+    const history=await api(remote.path+'/history');
+    const search=history.find((row:{step:string;outcome:string})=>row.step==='search' && row.outcome==='error');
+    assert.ok(search,'Нативный шаг локального поиска должен остаться в личном журнале');
+    assert.equal(search.detail,['rutor.is — Ошибка HTTP RuTor 503','rutor.info — Ошибка HTTP RuTor 503'].join('\n'));
+  });
+
+  for (const kind of ['search','delivery'] as const) {
+    await t.test('K11.6: неотправленная команда сообщает о недоступности обратного маршрута · '+kind,async()=>{
+      await runner.cinema.setReplyRouteReady(false);
+      try {
+        const before=[commands.length,documents.length];
+        const run=await start(kind==='search'?'Broken':'Fixture route unavailable');
+        await drain();
+        if (kind==='delivery') {
+          const choice=await api(run.path);
+          assert.equal(choice.step,'choose');
+          await select(run.path,choice.stepId,'rutor:7');
+          await drain();
+        }
+        const wait=kind==='search'?'wait-search':'wait-delivery';
+        const pending=await api(run.path);
+        assert.equal(pending.step,wait);
+        assert.equal(pending.transport.attempts,0);
+        assert.equal(await send(),false);
+        assert.deepEqual([commands.length,documents.length],before);
+        await age(run.id,'event');
+        const result=await api(run.path);
+        assert.equal(result.status,'done');
+        assert.equal(result.failure,'FILMOBOT_REPLY_ROUTE_UNAVAILABLE');
+        assert.match(result.message,/обратн\S* маршрут/i);
+        const history=await api(run.path+'/history');
+        assert.ok(history.some((row:{step:string;outcome:string})=>row.step===wait &&
+          row.outcome==='FILMOBOT_REPLY_ROUTE_UNAVAILABLE'));
+        await runner.cinema.setReplyRouteReady(true);
+        assert.equal(await send(),false);
+        assert.deepEqual([commands.length,documents.length],before);
+      } finally {
+        await runner.cinema.setReplyRouteReady(true);
+      }
+    });
+  }
 
   const docBeforeEdit=await editor.read(cinemaWorkflowId);
   assert.equal(docBeforeEdit.graph.schemaVersion,'jarvis.workflow/v2');

@@ -1,8 +1,14 @@
 services:
   app:
     image: jarvis-editor-app:local
+    environment:
+      JARVIS_CRED_TELEGRAM__BOT_TOKEN: ""
+      APP_CINEMA_ENABLED: search
   worker:
     image: jarvis-editor-app:local
+    environment:
+      JARVIS_CRED_TELEGRAM__BOT_TOKEN: ""
+      APP_CINEMA_ENABLED: search
   tests:
     volumes:
       - type: bind
@@ -18,7 +24,14 @@ services:
       PGDATABASE: jarvis
       PGUSER: jarvis
       PGPASSWORD: fixture
-    command: ["node","--test","--test-concurrency=1","tests/miniapp/editor.test.ts","tests/miniapp/n8n.test.ts","tests/miniapp/native-editor.test.ts"]
+    command:
+      - sh
+      - -c
+      - |
+        import_status=0
+        node --test tests/miniapp/n8n.test.ts || import_status=$$?
+        node --test --test-concurrency=1 tests/miniapp/editor.test.ts tests/miniapp/native-editor.test.ts tests/miniapp/connections-editor.test.ts || exit $$?
+        exit "$$import_status"
     depends_on:
       app: { condition: service_healthy }
       worker: { condition: service_healthy }

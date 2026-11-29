@@ -3,3 +3,7 @@ services:
     image: jarvis-ubuntu-smoke:local
   worker:
     image: jarvis-ubuntu-smoke:local
+
+networks:
+  default:
+    internal: true

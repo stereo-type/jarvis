@@ -2,7 +2,7 @@ import { ConnectionResolver } from '../config/connections.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { InvalidAction, Runner, RunNotFound, WorkflowNotPublished } from '../runner/engine.ts';
+import { CinemaDisabled, InvalidAction, Runner, RunNotFound, WorkflowNotPublished } from '../runner/engine.ts';
 import { Accounts, WEB_SESSION_SECONDS } from '../accounts.ts';
 import { HttpError, telegramAuth } from './auth.ts';
 import type { WorkflowEditor } from '../editor.ts';
@@ -266,6 +266,7 @@ export function miniAppServer(runner: Runner, auth: ReturnType<typeof telegramAu
       throw new HttpError(404,'Страница не найдена');
     } catch (error) {
       if (error instanceof HttpError) return json(res,error.status,{error:error.message});
+      if (error instanceof CinemaDisabled) return json(res,503,{error:error.message});
       if (error instanceof RunNotFound || error instanceof WorkflowNotPublished) return json(res,404,{error:error.message});
       if (error instanceof WorkflowCompileError) return json(res,422,{error:error.message,
         nodeId:error.nodeId,port:error.port,field:error.field});

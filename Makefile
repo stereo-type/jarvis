@@ -32,10 +32,8 @@ test-miniapp: dev-image
 .PHONY: test-deploy
 test-deploy:
 	@set -eu; project="jarvis-ubuntu-smoke-$$$$"; \
-	export APP_TELEGRAM_BOT_TOKEN=1000:fixture JARVIS_CRED_TELEGRAM__BOT_TOKEN=1000:credential-fixture JARVIS_CFG_TELEGRAM__FILMOBOT_ID=2000 APP_TELEGRAM_ALLOWED_USER_IDS=42,43 APP_TELEGRAM_ADMIN_ID=43 APP_TELEGRAM_ADMIN_USER_IDS='' APP_PUBLIC_URL=http://localhost:8080 APP_DB_PASSWORD=fixture APP_PORT=0; \
-	export APP_PROXY_NETWORK=fixture-ingress; \
-	docker compose --env-file .env.example -p "$$project" -f compose.yaml -f compose.proxy.yaml config --quiet; \
-	stack() { docker compose --env-file .env.example -p "$$project" -f compose.yaml -f tests/miniapp/standalone.yaml "$$@"; }; \
+	docker compose --env-file tests/miniapp/deploy.env -p "$$project" -f compose.yaml -f compose.proxy.yaml config --quiet; \
+	stack() { docker compose --env-file tests/miniapp/deploy.env -p "$$project" -f compose.yaml -f tests/miniapp/standalone.yaml "$$@"; }; \
 	trap 'stack down -v' EXIT; \
 	stack up -d --build --wait --wait-timeout 90; \
 	stack exec -T app node --input-type=module - "$$(git rev-parse --verify HEAD)" < tests/miniapp/standalone.mjs
@@ -43,7 +41,7 @@ test-deploy:
 .PHONY: test-editor
 test-editor: dev-image
 	@set -eu; project="jarvis-editor-$$$$"; \
-	export APP_TELEGRAM_BOT_TOKEN=1000:fixture JARVIS_CRED_TELEGRAM__BOT_TOKEN=1000:credential-fixture JARVIS_CFG_TELEGRAM__FILMOBOT_ID=2000 APP_TELEGRAM_ALLOWED_USER_IDS=42,43 APP_TELEGRAM_ADMIN_ID='' APP_TELEGRAM_ADMIN_USER_IDS=42 APP_PUBLIC_URL=http://app:8080 APP_DB_PASSWORD=fixture APP_PORT=0; \
+	export APP_ENV_FILE=.env.example APP_TELEGRAM_BOT_TOKEN=1000:fixture JARVIS_CRED_TELEGRAM__BOT_TOKEN=1000:credential-fixture JARVIS_CFG_TELEGRAM__FILMOBOT_ID=2000 APP_TELEGRAM_ALLOWED_USER_IDS=42,43 APP_TELEGRAM_ADMIN_ID='' APP_TELEGRAM_ADMIN_USER_IDS=42 APP_PUBLIC_URL=http://app:8080 APP_DB_PASSWORD=fixture APP_PORT=0; \
 	stack() { docker compose --env-file .env.example -p "$$project" -f compose.yaml -f tests/miniapp/editor.yaml "$$@"; }; \
 	trap 'stack down -v' EXIT; \
 	stack up --build --abort-on-container-exit --exit-code-from tests tests

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { chromium } from 'playwright-core';
+import { chromium, type Page } from 'playwright-core';
 import { launchData } from './init-data.ts';
 
 const app='http://app:8080';
@@ -173,4 +173,79 @@ test('редактор Кино публикует переход для той 
   await page.getByRole('button',{name:'Найти фильм',exact:true}).click();
   await page.getByRole('searchbox',{name:'Название фильма'}).waitFor();
   await page.getByText('Версия '+active.revision,{exact:true}).waitFor();
+});
+
+test('Кино публикует правку черновика после отката, а устаревшая вкладка получает 409', {timeout:90000}, async t=>{
+  const workflow='cinema.search-and-download';
+  const endpoint=app+'/api/admin/workflows/'+workflow;
+  const login=await fetch(app+'/api/session',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({initData:launchData()})});
+  assert.equal(login.status,200);
+  const headers={authorization:'Bearer '+(await login.json()).token};
+  const read=async (path='')=>{
+    const response=await fetch(endpoint+path,{headers});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const newest=await read();
+  const olderRevision=2;
+  assert.ok(newest.publishedRevision>olderRevision);
+  const previous=await read('/revisions/'+olderRevision);
+  const newer=await read('/revisions/'+newest.publishedRevision);
+  assert.equal(previous.graph.schemaVersion,'jarvis.workflow/v2');
+  assert.equal(newer.graph.schemaVersion,'jarvis.workflow/v2');
+  assert.notDeepEqual(previous.graph.edges,newer.graph.edges);
+
+  const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:[
+    '--no-sandbox','--disable-dev-shm-usage','--unsafely-treat-insecure-origin-as-secure='+app,
+  ]});
+  t.after(()=>browser.close());
+  async function setup() {
+    const page=await browser.newPage();
+    page.setDefaultTimeout(12000);
+    await page.route('https://telegram.org/js/telegram-web-app.js',route=>route.fulfill({
+      contentType:'text/javascript',
+      body:'window.Telegram={WebApp:{initData:'+JSON.stringify(launchData())+',ready(){},expand(){},onEvent(){},offEvent(){}}};',
+    }));
+    await page.goto(app);
+    await open(page);
+    return page;
+  }
+  async function open(page:Page) {
+    await page.getByRole('button',{name:'Редактор workflow'}).click();
+    await page.getByRole('combobox',{name:'Workflow',exact:true}).selectOption(workflow);
+    await page.getByLabel('Название workflow',{exact:true}).waitFor();
+  }
+  const page=await setup();
+  await page.getByText('Файл, триггеры и версии',{exact:true}).click();
+  await page.getByRole('button',{name:'Активировать версию '+olderRevision,exact:true}).click();
+  await page.getByText('Активна версия '+olderRevision,{exact:false}).waitFor();
+  const stale=await setup();
+
+  const title='Кино после отката';
+  await page.getByLabel('Название workflow',{exact:true}).fill(title);
+  await stale.getByLabel('Название workflow',{exact:true}).fill('Правка из старой вкладки');
+  await page.getByRole('button',{name:'Сохранить черновик',exact:true}).click();
+  await page.getByText('Черновик сохранён.',{exact:true}).waitFor();
+  const staleResponse=stale.waitForResponse(response=>
+    response.url()===endpoint+'/draft' && response.request().method()==='PUT');
+  await stale.getByRole('button',{name:'Сохранить черновик',exact:true}).click();
+  assert.equal((await staleResponse).status(),409);
+
+  await page.reload();
+  await open(page);
+  assert.equal(await page.getByLabel('Название workflow',{exact:true}).inputValue(),title);
+  const draft=await read();
+  assert.equal(draft.graph.title,title);
+  assert.equal(draft.base,olderRevision);
+  const publication=page.waitForResponse(response=>
+    response.url()===endpoint+'/publish' && response.request().method()==='POST');
+  await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
+  const result=await publication;
+  assert.equal(result.status(),200,await result.text());
+  const published=await read();
+  assert.equal(published.publishedRevision,newest.publishedRevision+1);
+  assert.equal(published.graph.title,title);
+  assert.deepEqual(published.graph.edges,previous.graph.edges);
+  assert.equal(published.hasDraft,false);
 });

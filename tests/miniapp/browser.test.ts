@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -7,6 +8,9 @@ import { Accounts } from '../../src/accounts.ts';
 import { miniAppServer } from '../../src/telegram/server.ts';
 import { telegramAuth } from '../../src/telegram/auth.ts';
 import { Runner } from '../../src/runner/engine.ts';
+import { installCinema, cinemaWorkflowId } from '../../src/cinema/install.ts';
+import { initialCinemaStatus } from '../../src/cinema/webhook.ts';
+import { migrate } from '../../src/runner/storage.ts';
 import { WorkflowEditor } from '../../src/editor.ts';
 import { QueueJobs } from '../../src/n8n/jobs.ts';
 import { chromium, type Page } from 'playwright-core';
@@ -232,4 +236,46 @@ test('сайт и Telegram используют общий Telegram ID, личн
   await member.getByRole('button',{name:'Войти'}).waitFor();
   assert.equal(await statusInBrowser(member,'/api/me'),401);
   assert.equal((await fetch(url+'/api/me',{headers:{cookie:previous.name+'='+previous.value}})).status,401);
+});
+
+test('K11: HTTP не создаёт run отключённого Кино на активных v2 и v1', async t=>{
+  const connectionString=process.env.DATABASE_URL;
+  const admin=new Pool({connectionString});
+  const schema='cinema_http_'+randomUUID().replaceAll('-','');
+  await admin.query('CREATE SCHEMA '+schema);
+  const pool=new Pool({connectionString,options:'-c search_path='+schema});
+  t.after(async()=>{
+    try {await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');}
+    finally {await admin.end();}
+  });
+  await migrate(pool);
+  const env={APP_CINEMA_ENABLED:'false',APP_CINEMA_TRANSPORT:'telegram'};
+  const runner=new Runner(pool,env);
+  const editor=new WorkflowEditor(pool,runner.native.registry);
+  const {revision:native}=await installCinema(pool,runner.native.registry,true);
+  const statuses=initialCinemaStatus(env.APP_CINEMA_ENABLED,true);
+  const admins=new Set(['42']);
+  const auth=telegramAuth('1000:fixture','42');
+  const accounts=new Accounts(pool,auth.allowed,admins);
+  const server=miniAppServer(runner,auth,accounts,async()=>{},()=>statuses,editor,admins,new QueueJobs(pool,false));
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>new Promise<void>(done=>server.close(()=>done())));
+  const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+  const login=await fetch(origin+'/api/session',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({initData:launchData()})});
+  assert.equal(login.status,200);
+  const headers={authorization:'Bearer '+(await login.json()).token,'content-type':'application/json'};
+  const catalog='/api/workflows/'+cinemaWorkflowId;
+  for (const revision of [native,1]) {
+    if (revision===1) await editor.changePublication(cinemaWorkflowId,'42','publish',{revision,publishedRevision:native});
+    assert.equal((await (await fetch(origin+catalog,{headers})).json()).revision,revision);
+    for (const [path,data] of [['/api/runs',{}],[catalog+'/runs',{requestId:randomUUID()}]] as const) {
+      const response=await fetch(origin+path,{method:'POST',headers,body:JSON.stringify(data)});
+      assert.equal(response.status,503);
+      assert.match((await response.json()).error,/Кино выключено/);
+      assert.equal((await pool.query('SELECT id FROM jarvis_runs')).rowCount,0);
+      assert.equal(await runner.tick(),false);
+    }
+  }
 });

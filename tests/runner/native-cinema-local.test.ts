@@ -3,6 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Pool } from 'pg';
 import { NativeCinemaLocal } from '../../src/cinema/native-local.ts';
+import { nativeCinemaOptions } from '../../src/cinema/native-options.ts';
+import { installCinema } from '../../src/cinema/install.ts';
+import { NativeRuntime } from '../../src/runner/native-runtime.ts';
 import { searchReleases, downloadTorrent } from '../../src/cinema/rutor.ts';
 import { Runner } from '../../src/runner/engine.ts';
 import { migrate } from '../../src/runner/storage.ts';
@@ -111,4 +114,45 @@ test('одинаковый поиск возобновляет незаверш�
   await pool.query("UPDATE jarvis_runs SET status='done' WHERE id=$1",[first.runId]);
   assert.equal((await local.search({query:'Солярис',dedupe:true},await start('42'))).kind,'output');
   assert.equal(requests,3);
+});
+
+test('K11: выбор из snapshot с одним соединением принимается один раз', async t => {
+  const pool = new Pool({connectionString:process.env.DATABASE_URL,max:1,connectionTimeoutMillis:800});
+  await migrate(pool);
+  const local = new NativeCinemaLocal(pool,full,{
+    search:async()=>[{releaseId:'rutor:7',title:'Fixture',size:'1 B',seeds:2,leeches:0,infoHash}],
+    download:async()=>{throw new Error('unexpected download');},
+  });
+  const runner = new Runner(pool,full);
+  const {revision} = await installCinema(pool,runner.native.registry,true);
+  // Этот стенд также проверяет v1 и ранее мог зарегистрировать его в каталоге.
+  const publication = await pool.query<{published_revision:number|null}>(
+    'SELECT published_revision FROM jarvis_workflows WHERE workflow=$1',[workflowId]);
+  t.after(async()=>{
+    try {
+      await pool.query('UPDATE jarvis_workflows SET published_revision=$2 WHERE workflow=$1',
+        [workflowId,publication.rows[0]!.published_revision]);
+    } finally {
+      await pool.end();
+    }
+  });
+  await pool.query('UPDATE jarvis_workflows SET published_revision=$2 WHERE workflow=$1',[workflowId,revision]);
+  const native = new NativeRuntime(pool,nativeCinemaOptions(pool,full,local));
+  const id = await runner.startPublished(workflowId,'51');
+  const form = await native.view(id,'51');
+  assert.equal(await native.act(id,'51',form.step,'submit',{query:'Проверка пула',stepId:form.stepId}),true);
+  for (let step=0; step<12 && (await native.view(id,'51')).status==='ready'; step++) {
+    assert.equal(await native.tick(),true);
+  }
+  const choice = await native.view(id,'51');
+  assert.equal(choice.type,'ui.choice');
+  assert.equal(choice.status,'waiting');
+  assert.deepEqual('choices' in choice && choice.choices?.map(row=>row.value),['rutor:7']);
+  const data = {value:'rutor:7',stepId:choice.stepId};
+  assert.equal(await native.act(id,'51',choice.step,'select',data),true);
+  assert.equal(await native.act(id,'51',choice.step,'select',data),false);
+  const attempts = await pool.query('SELECT 1 FROM jarvis_attempts WHERE run=$1 AND outcome=$2 AND step=$3',
+    [id,'select',choice.step]);
+  assert.equal(attempts.rowCount,1);
+  assert.notEqual((await native.view(id,'51')).step,choice.step);
 });

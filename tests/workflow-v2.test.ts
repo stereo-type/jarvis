@@ -118,7 +118,13 @@ test('операция зарегистрирована отдельно от wo
   workflow.nodes.push({ ...node(workflow, 'result'), nodeId: 'failed', inputs: {} });
   workflow.edges.push({ from: { nodeId: 'remote', port: 'error' }, to: { nodeId: 'failed', port: 'in' } });
 
-  const compiled = compileNativeWorkflow(workflow, registry);
+  const expectedConnection = call.connectionId;
+  const compiled = compileNativeWorkflow(workflow, registry, 'fixture',
+    id => id === expectedConnection ? ['fixture.api'] : undefined);
+  assert.throws(() => compileNativeWorkflow(workflow, registry, 'fixture', () => undefined),
+    /remote: connectionId: неизвестное подключение/);
+  assert.throws(() => compileNativeWorkflow(workflow, registry, 'fixture', () => ['other.api']),
+    /remote: connectionId: подключение несовместимо/);
   assert.deepEqual(compiled.nodes.get('remote')!.operation, operation);
   assert.deepEqual(snapshotNativeWorkflow(compiled).operations, [operation]);
   assert.throws(() => compileNativeWorkflow(workflow), /remote.*неизвестная операция/);
@@ -165,6 +171,10 @@ test('открытая настройка v2 разрешается и прох�
     assert.equal(shape.type, 'string');
     return 'Найдено';
   }), { message: 'Найдено' });
+  for (const name of ['APP_TELEGRAM_BOT_TOKEN','JARVIS_CRED_TEST__API_KEY']) {
+    node(workflow,'result').inputs.message={source:'setting',name};
+    assert.throws(()=>compileNativeWorkflow(workflow),/result.*inputs.message.name/);
+  }
 });
 
 test('CLI проверяет v2 без файла legacy-подключения', () => {

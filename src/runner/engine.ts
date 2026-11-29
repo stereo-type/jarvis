@@ -8,6 +8,8 @@ import { compileLegacySnapshot, type LegacySnapshot } from '../config/legacy-sna
 import { ConnectionResolver } from '../config/connections.ts';
 import { callService } from './service-call.ts';
 import { CinemaBridge } from '../cinema/bridge.ts';
+import { cinemaWorkflowId } from '../cinema/install.ts';
+import { cinemaDisabledMessage } from '../cinema/webhook.ts';
 import { nativeCinemaOptions } from '../cinema/native-options.ts';
 import { NativeCinemaTelegram } from '../cinema/native-telegram.ts';
 import { NativeCinemaLocal } from '../cinema/native-local.ts';
@@ -28,6 +30,7 @@ type Definition = ReturnType<typeof compile>;
 
 export class RunNotFound extends Error {}
 export class WorkflowNotPublished extends Error {}
+export class CinemaDisabled extends Error {}
 export class InvalidAction extends Error {}
 
 function resolveValue(value: unknown, outputs: Record<string, unknown>): unknown {
@@ -95,8 +98,14 @@ export class Runner {
     return { workflow: graph.id, revision: graph.revision };
   }
 
+  private assertStartEnabled(workflow: string) {
+    if (workflow === cinemaWorkflowId && this.env.APP_CINEMA_ENABLED === 'false')
+      throw new CinemaDisabled(cinemaDisabledMessage);
+  }
+
   async start(workflow: string, actor: string) {
     if (!/^[1-9][0-9]*$/.test(actor)) throw new Error('Требуется числовой Telegram ID');
+    this.assertStartEnabled(workflow);
     const id = randomUUID();
     const result = await this.pool.query(`INSERT INTO jarvis_runs(id,actor,workflow,revision,step,status,command)
       SELECT $1,$2,workflow,revision,snapshot->'graph'->>'entry','waiting',$3 FROM jarvis_definitions
@@ -106,6 +115,7 @@ export class Runner {
   }
 
   async startPublished(workflow: string, actor: string, requestId: string | null = null) {
+    this.assertStartEnabled(workflow);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');

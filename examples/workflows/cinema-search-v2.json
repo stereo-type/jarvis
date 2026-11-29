@@ -55,8 +55,8 @@
           ]
         },
         "limit": {
-          "source": "literal",
-          "value": 5
+          "source": "setting",
+          "name": "JARVIS_CFG_CINEMA__SEARCH_LIMIT"
         },
         "dedupe": {
           "source": "literal",
@@ -201,8 +201,8 @@
           ]
         },
         "limit": {
-          "source": "literal",
-          "value": 5
+          "source": "setting",
+          "name": "JARVIS_CFG_CINEMA__SEARCH_LIMIT"
         }
       },
       "connectionId": "telegram-family"

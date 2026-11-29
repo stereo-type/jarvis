@@ -2,6 +2,7 @@ import { ConnectionResolver } from '../config/connections.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const receiptPath = '/telegram/cinema/receipt';
+export const cinemaDisabledMessage = 'Кино выключено на Ubuntu. Для поиска задайте APP_CINEMA_ENABLED=search, для поиска и передачи — true.';
 export type CinemaStatus = {enabled:boolean; canSend:boolean; message?:string; checkedAt?:string};
 
 export function networkReason(error:unknown,depth=0):string|undefined {
@@ -45,7 +46,7 @@ export function initialCinemaStatus(mode:string|undefined, telegram:boolean):Cin
   if (telegram && (mode===undefined || mode==='search')) return {
     enabled:true,canSend:false,message:'Доступен поиск. Для передачи в Filmobot включите APP_CINEMA_ENABLED=true на Ubuntu.'
   };
-  return {enabled:false,canSend:false,message:'Кино выключено на Ubuntu. Для поиска задайте APP_CINEMA_ENABLED=search, для поиска и передачи — true.'};
+  return {enabled:false,canSend:false,message:cinemaDisabledMessage};
 }
 
 export function checkSecret(secret: string, value: string | string[] | undefined) {

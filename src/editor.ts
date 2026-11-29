@@ -3,8 +3,9 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { compileLegacySnapshot } from './config/legacy-snapshot.ts';
 import { id } from './config/schema.ts';
+import { ConnectionResolver } from './config/connections.ts';
 import type { LegacySnapshot } from './config/legacy-snapshot.ts';
-import { qualifiedName, workflowRegistry, type WorkflowRegistry } from './config/workflow-registry.ts';
+import { qualifiedName, workflowRegistry, WorkflowRegistry } from './config/workflow-registry.ts';
 import { compileNativeWorkflow, snapshotNativeWorkflow, WorkflowCompileError, type NativeWorkflowSnapshot } from './config/workflow-v2.ts';
 import { nativeEdge, nativeNode, nativeWorkflow } from './config/workflow-v2-schema.ts';
 import { HttpError } from './telegram/auth.ts';
@@ -36,10 +37,13 @@ function publicationStatus(row: Row) {
   return row.publishedRevision !== null ? 'published' : row.revision === 0 ? 'draft' : 'unpublished';
 }
 
-function checkedSnapshot(snapshot: Snapshot, workflow: string, registry: WorkflowRegistry): Snapshot {
+function checkedSnapshot(
+  snapshot: Snapshot, workflow: string, registry: WorkflowRegistry, connections: ConnectionResolver,
+): Snapshot {
   try {
     if (snapshot.graph.schemaVersion === 'jarvis.workflow/v2') {
-      return { ...snapshot, ...snapshotNativeWorkflow(compileNativeWorkflow(snapshot.graph, registry, workflow)) };
+      const graph = compileNativeWorkflow(snapshot.graph, registry, workflow, id=>connections.operationProviders(id));
+      return { ...snapshot, ...snapshotNativeWorkflow(graph) };
     }
     if (snapshot.graph.schemaVersion === 'jarvis.n8n/v1') validateQueue(snapshot.graph);
     else compileLegacySnapshot(snapshot, workflow);
@@ -75,8 +79,10 @@ async function lookup(db: Pool | PoolClient, workflow: string) {
     LEFT JOIN LATERAL (
       SELECT v.revision,v.snapshot FROM jarvis_editor_definitions v WHERE v.workflow=k.workflow
       AND (w.graph IS NULL OR v.snapshot->'graph'->>'schemaVersion'=w.graph->>'schemaVersion')
-      ORDER BY (CASE WHEN w.graph IS NULL AND v.revision=g.published_revision AND EXISTS (
-        SELECT 1 FROM jarvis_workflow_templates t WHERE t.workflow=v.workflow AND t.activated
+      ORDER BY (CASE WHEN v.revision=g.published_revision AND (
+        v.snapshot->'graph'->>'schemaVersion'='jarvis.workflow/v2' OR EXISTS (
+          SELECT 1 FROM jarvis_workflow_templates t WHERE t.workflow=v.workflow AND t.activated
+        )
       ) THEN 1 ELSE 0 END) DESC, v.revision DESC LIMIT 1
     ) d ON true
     WHERE d.revision IS NOT NULL OR w.version IS NOT NULL`, [workflow]);
@@ -107,9 +113,11 @@ function document(row: Row, registry: WorkflowRegistry) {
 export class WorkflowEditor {
   private pool: Pool;
   private registry: WorkflowRegistry;
-  constructor(pool: Pool, registry = workflowRegistry) {
+  private readonly connections: ConnectionResolver;
+  constructor(pool: Pool, registry = workflowRegistry, connections = new ConnectionResolver()) {
     this.pool = pool;
     this.registry = registry;
+    this.connections = connections;
   }
 
   async list() {
@@ -175,7 +183,7 @@ export class WorkflowEditor {
     const graph = expected.graph ?? row.draft ?? row.snapshot!.graph;
     if (graph.id!==workflow || graph.schemaVersion!==(row.draft ?? row.snapshot!.graph).schemaVersion)
       throw new HttpError(400,'ID или формат workflow не совпадает.');
-    checkedSnapshot({...row.snapshot,graph:forRevision(graph,Math.max(1,row.revision+1))},workflow,this.registry);
+    checkedSnapshot({...row.snapshot,graph:forRevision(graph,Math.max(1,row.revision+1))},workflow,this.registry,this.connections);
     return {valid:true};
   }
 
@@ -204,10 +212,16 @@ export class WorkflowEditor {
       if (revision === undefined || (action==='unpublish' && expected.revision !== undefined))
         throw new HttpError(400,'Проверьте ревизию публикации.');
       if (revision !== null) {
-        const def = await client.query<{schema: string}>(`SELECT snapshot->'graph'->>'schemaVersion' AS schema
-          FROM jarvis_definitions WHERE workflow=$1 AND revision=$2`,[workflow,revision]);
-        if (!def.rows[0]) throw new HttpError(404,'Ревизия не найдена.');
-        if (def.rows[0].schema==='jarvis.n8n/v1') throw new HttpError(422,'У очереди n8n отдельный режим исполнения.');
+        const def = await client.query<{snapshot: Snapshot}>(
+          'SELECT snapshot FROM jarvis_definitions WHERE workflow=$1 AND revision=$2',[workflow,revision]);
+        const snapshot = def.rows[0]?.snapshot;
+        if (!snapshot) throw new HttpError(404,'Ревизия не найдена.');
+        if (snapshot.graph.schemaVersion==='jarvis.n8n/v1') throw new HttpError(422,'У очереди n8n отдельный режим исполнения.');
+        if (snapshot.graph.schemaVersion==='jarvis.workflow/v2') {
+          const registry = snapshot.blocks && snapshot.operations
+            ? new WorkflowRegistry(snapshot.blocks,snapshot.operations) : this.registry;
+          checkedSnapshot(snapshot,workflow,registry,this.connections);
+        }
       }
       if (row.publishedRevision !== revision) await setPublication(client,workflow,revision,actor);
       return document(await current(client,workflow), this.registry);
@@ -252,7 +266,7 @@ export class WorkflowEditor {
           const revision = row.latestRevision + 1;
           const snapshot = checkedSnapshot({
             ...row.snapshot, description:row.description, graph:forRevision(row.draft,revision),
-          },workflow,this.registry);
+          },workflow,this.registry,this.connections);
           await client.query('INSERT INTO jarvis_definitions(workflow,revision,snapshot) VALUES($1,$2,$3)', [workflow,revision,snapshot]);
           if (row.draft.schemaVersion!=='jarvis.n8n/v1') await setPublication(client,workflow,revision,actor);
         }

@@ -17,7 +17,7 @@ export function nativeCinemaOptions(pool: Pool, env: NodeJS.ProcessEnv, local = 
     operations:nativeLocalRegistrations(local),
     selection:local,
     readSetting(name,shape) {
-      const raw=resolver.setting(name);
+      const raw=resolver.setting(name) ?? (name==='JARVIS_CFG_CINEMA__SEARCH_LIMIT' ? '5' : undefined);
       return raw === undefined || shape.type==='string' ? raw : JSON.parse(raw);
     },
   };

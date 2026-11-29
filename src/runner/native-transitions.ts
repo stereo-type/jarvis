@@ -11,6 +11,8 @@ import { logAttempt, type InboxMessage, type NativeRun, type NativeWait } from '
 const maximumRunData = 1_048_576;
 
 export type ReadSetting = (name: string, shape: Shape) => unknown;
+export type WaitTimeoutFailure = { code: string; title: string; message: string };
+export type ResolveWaitTimeout = (db: PoolClient, commandId: string) => Promise<WaitTimeoutFailure | undefined>;
 
 export function compileRun(run: NativeRun): CompiledNativeWorkflow {
   const { graph, blocks, operations } = run.snapshot;
@@ -55,7 +57,7 @@ export async function failRun(db: PoolClient, run: NativeRun, code: string): Pro
 
 export async function advance(
   db: PoolClient, run: NativeRun, compiled: CompiledNativeWorkflow, node: CompiledNativeNode, output: NativeOutput,
-  readSetting?: ReadSetting,
+  readSetting?: ReadSetting, resultOverride?: { title: string; message: string; failure: string },
 ): Promise<NativeRun> {
   const edge = node.transitions.get(output.port);
   if (!edge) throw new Error('Выход блока не связан');
@@ -75,7 +77,7 @@ export async function advance(
   if (destination.definition.terminal) {
     try {
       const input = readInput(next, destination, readSetting);
-      display = { title: destination.node.config.title, message: destination.node.config.message, ...input };
+      display = { title: destination.node.config.title, message: destination.node.config.message, ...input, ...resultOverride };
     } catch {
       await failRun(db, run, 'RESULT_INPUT_INVALID');
       return { ...run, status: 'done', native_failure: 'RESULT_INPUT_INVALID' };
@@ -123,6 +125,7 @@ function eligibleMessage(
 
 export async function processWait(
   db: PoolClient, run: NativeRun, wait: NativeWait, compiled: CompiledNativeWorkflow, readSetting?: ReadSetting,
+  resolveTimeout?: ResolveWaitTimeout,
 ): Promise<boolean> {
   const node = compiled.nodes.get(wait.node)!;
   const now = (await db.query<{now: Date}>('SELECT clock_timestamp() AS now')).rows[0]!.now;
@@ -147,11 +150,15 @@ export async function processWait(
 
   const port = wait.kind === 'ui' ? 'expired' : wait.kind === 'timer' ? 'elapsed' : 'timeout';
   const output = outputData(node, port, {});
-  await logAttempt(db, run, node.node.type, randomUUID(), port, 1);
-  const next = await advance(db, run, compiled, node, output, readSetting);
+  const failure = wait.kind === 'event' && wait.source_command
+    ? await resolveTimeout?.(db, wait.source_command)
+    : undefined;
+  await logAttempt(db, run, node.node.type, randomUUID(), failure?.code ?? port, 1);
+  const resultOverride = failure && { title: failure.title, message: failure.message, failure: failure.code };
+  const next = await advance(db, run, compiled, node, output, readSetting, resultOverride);
   await db.query("UPDATE jarvis_native_waits SET status=$2,after_timeout=$3 WHERE generation=$1",
-    [wait.generation, wait.kind === 'event' ? 'timed_out' : 'answered', next.command]);
-  if (wait.kind === 'event' && wait.late && next.status === 'done' && !next.native_failure) {
+    [wait.generation, wait.kind === 'event' ? 'timed_out' : 'answered', failure ? null : next.command]);
+  if (!failure && wait.kind === 'event' && wait.late && next.status === 'done' && !next.native_failure) {
     await processWait(db, next, { ...wait, status: 'timed_out', after_timeout: next.command }, compiled, readSetting);
   }
   return true;

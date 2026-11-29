@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { object, port, type WorkflowOperation } from '../config/workflow-registry.ts';
 import { downloadTorrent, searchReleases, TrackerError } from './rutor.ts';
@@ -95,15 +95,15 @@ export class NativeCinemaLocal {
     return expires ? output('saved',{snapshotId:scope.commandId,expiresAt:expires.toISOString()}) : failure('SELECTION_EXPIRED');
   }
 
-  async snapshot(scope: Scope & {snapshotId:string}) {
-    const result=await this.pool.query<Snapshot>(`SELECT id,source,search_id AS "searchId",peer,items,expires
+  async snapshot(scope: Scope & {snapshotId:string}, db: Pick<PoolClient,'query'> = this.pool) {
+    const result=await db.query<Snapshot>(`SELECT id,source,search_id AS "searchId",peer,items,expires
       FROM jarvis_native_cinema_choices WHERE id=$1 AND actor=$2 AND run=$3 AND expires>clock_timestamp()`,
       [scope.snapshotId,scope.actorId,scope.runId]);
     return result.rows[0];
   }
 
-  async choices(scope: Scope & {snapshotId:string}) {
-    const snapshot=await this.snapshot(scope);
+  async choices(scope: Scope & {snapshotId:string}, db: Pick<PoolClient,'query'> = this.pool) {
+    const snapshot=await this.snapshot(scope,db);
     return snapshot?.items.map(row=>({value:row.releaseId,label:row.title,details:{size:row.size,seeds:row.seeds}})) ?? [];
   }
 

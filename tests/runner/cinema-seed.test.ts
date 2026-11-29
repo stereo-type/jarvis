@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { Pool } from 'pg';
 import { installCinema, cinemaWorkflowId } from '../../src/cinema/install.ts';
@@ -75,4 +77,32 @@ test('установка подготавливает новую ревизию 
   assert.ok('graph' in published);
   assert.equal(published.publishedRevision,4);
   assert.deepEqual(await installCinema(pool,registry),installed);
+});
+
+test('K11: обе команды CLI учитывают выключенное Кино после выбора v2 и отката на v1', async t => {
+  const pool=await isolatedDatabase(t);
+  const runner=new Runner(pool);
+  const installed=await installCinema(pool,runner.native.registry,true);
+  const cli=promisify(execFile);
+  const args=(command:string)=>['src/run.ts',command,cinemaWorkflowId,'42'];
+  const env={...process.env,PGOPTIONS:pool.options.options,APP_CINEMA_ENABLED:'false'};
+  const runs=async()=>(await pool.query('SELECT id FROM jarvis_runs')).rowCount;
+  const editor=new WorkflowEditor(pool,runner.native.registry);
+  for (const revision of [installed.revision,1]) {
+    if (revision===1) await editor.changePublication(cinemaWorkflowId,'42','publish',{
+      revision,publishedRevision:installed.revision,
+    });
+    const before=await runs();
+    for (const command of ['start','start-published']) {
+      await assert.rejects(cli(process.execPath,args(command),{env}),{
+        code:1,stderr:/Кино выключено/,
+      });
+      assert.equal(await runs(),before);
+    }
+    for (const command of ['start','start-published']) {
+      const {stdout}=await cli(process.execPath,args(command),{env:{...env,APP_CINEMA_ENABLED:'true'}});
+      assert.equal((await runner.view(JSON.parse(stdout),'42')).revision,revision);
+    }
+    assert.equal(await runs(),before!+2);
+  }
 });

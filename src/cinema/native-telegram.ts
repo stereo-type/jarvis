@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { ConnectionResolver, familyTelegramConnection } from '../config/connections.ts';
 import { object, port, type WorkflowOperation } from '../config/workflow-registry.ts';
@@ -88,6 +88,7 @@ export class NativeCinemaTelegram {
     const transfers = (Object.keys(operations) as (keyof typeof operations)[]).map(kind => ({
       operation: operations[kind],
       expect: () => ({event:kind==='search'?searchEvent:deliveryEvent,timeoutMs}),
+      resolveTimeout: (db:PoolClient,commandId:string) => this.resolveTimeout(db,commandId),
       execute: (node:CompiledNativeNode,input:Readonly<Record<string,unknown>>,scope:NativeOperationContext) =>
         this.enqueue(kind,node,input,scope),
     }));
@@ -141,6 +142,18 @@ export class NativeCinemaTelegram {
       'ON CONFLICT(command) DO NOTHING RETURNING command',
       [scope.commandId,deadline,connection.token.split(':')[0],connection.peer,payload]);
     return saved.rowCount ? queued(scope.commandId) : failure(kind==='document'?'ARTIFACT_UNAVAILABLE':'SELECTION_EXPIRED');
+  }
+
+  private async resolveTimeout(db:PoolClient,commandId:string) {
+    // A worker reserves an attempt under the same row lock before making the network call.
+    const {rows}=await db.query<{tries:number}>(
+      'SELECT tries FROM jarvis_native_telegram_outbox WHERE command=$1 FOR UPDATE',[commandId]);
+    if (rows[0]?.tries!==0) return;
+    return {
+      code:'FILMOBOT_REPLY_ROUTE_UNAVAILABLE',
+      title:'Команда не отправлена',
+      message:'Обратный маршрут Filmobot недоступен.',
+    };
   }
 
   async pending(runId:string,generation:string) {

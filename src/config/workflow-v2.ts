@@ -68,16 +68,19 @@ export type NativeStepHandler<Adapters extends object> = (
 ) => Promise<NativeStepResult> | NativeStepResult;
 
 type Available = Map<string, string>;
+type ConnectionProviderLookup = (id: string) => readonly string[] | undefined;
 
 class Compiler {
   readonly nodes = new Map<string, CompiledNativeNode>();
 
   readonly file: string;
   readonly registry: WorkflowRegistry;
+  readonly connectionProviders: ConnectionProviderLookup | undefined;
 
-  constructor(file: string, registry: WorkflowRegistry) {
+  constructor(file: string, registry: WorkflowRegistry, connectionProviders?: ConnectionProviderLookup) {
     this.file = file;
     this.registry = registry;
+    this.connectionProviders = connectionProviders;
   }
 
   fail(nodeId: string | undefined, field: string, message: string, port?: string): never {
@@ -122,8 +125,16 @@ class Compiler {
         this.fail(node.nodeId, location.slice(0, separator), location.slice(separator + 2));
       this.fail(node.nodeId, 'config', error.message);
     }
-    if (node.connectionId && (!operation || operation.connection === 'none'))
-      this.fail(node.nodeId, 'connectionId', 'блок не принимает подключение');
+    if (node.connectionId) {
+      if (!operation || operation.connection === 'none')
+        this.fail(node.nodeId, 'connectionId', 'блок не принимает подключение');
+      if (this.connectionProviders) {
+        const providers = this.connectionProviders(node.connectionId);
+        if (!providers) this.fail(node.nodeId, 'connectionId', 'неизвестное подключение ' + node.connectionId);
+        if (!providers.includes(operation.provider))
+          this.fail(node.nodeId, 'connectionId', 'подключение несовместимо с провайдером ' + operation.provider);
+      }
+    }
     const outputs = new Map<string, Shape>();
     for (const [port, output] of Object.entries(contract.outputs)) {
       try {
@@ -269,8 +280,9 @@ export function isNativeWorkflow(raw: unknown): boolean {
 
 export function compileNativeWorkflow(
   raw: unknown, registry: WorkflowRegistry = workflowRegistry, file = 'workflow',
+  connectionProviders?: ConnectionProviderLookup,
 ): CompiledNativeWorkflow {
-  const compiler = new Compiler(file, registry);
+  const compiler = new Compiler(file, registry, connectionProviders);
   const parsed = nativeWorkflow.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;

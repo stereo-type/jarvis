@@ -20,17 +20,15 @@ services:
   app:
     build: .
     image: jarvis-app:local
+    env_file: ${APP_ENV_FILE:-.env}
     environment:
       <<: *db-env
       APP_TELEGRAM_BOT_TOKEN: ${APP_TELEGRAM_BOT_TOKEN:?Set APP_TELEGRAM_BOT_TOKEN}
-      JARVIS_CRED_TELEGRAM__BOT_TOKEN: ${JARVIS_CRED_TELEGRAM__BOT_TOKEN:-}
       APP_TELEGRAM_ALLOWED_USER_IDS: ${APP_TELEGRAM_ALLOWED_USER_IDS:?Set APP_TELEGRAM_ALLOWED_USER_IDS}
       APP_TELEGRAM_ADMIN_ID: ${APP_TELEGRAM_ADMIN_ID:-}
       APP_TELEGRAM_ADMIN_USER_IDS: ${APP_TELEGRAM_ADMIN_USER_IDS:-}
       APP_CINEMA_ENABLED: ${APP_CINEMA_ENABLED:-search}
       APP_CINEMA_TRANSPORT: telegram
-      JARVIS_CFG_TELEGRAM__FILMOBOT_ID: ${JARVIS_CFG_TELEGRAM__FILMOBOT_ID:-}
-      JARVIS_CFG_TELEGRAM__FILMOBOT_USERNAME: ${JARVIS_CFG_TELEGRAM__FILMOBOT_USERNAME:-}
       APP_CINEMA_WEBHOOK_SECRET: ${APP_CINEMA_WEBHOOK_SECRET:-}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-}
     depends_on:
@@ -44,16 +42,16 @@ services:
     restart: unless-stopped
   worker:
     image: jarvis-app:local
+    env_file: ${APP_ENV_FILE:-.env}
     pull_policy: never
     command: ["node","src/run.ts","worker"]
     environment:
       <<: *db-env
       APP_HEARTBEAT_FILE: /tmp/jarvis-worker
+      APP_TELEGRAM_BOT_TOKEN: ""
+      APP_CINEMA_WEBHOOK_SECRET: ""
       APP_CINEMA_ENABLED: ${APP_CINEMA_ENABLED:-search}
       APP_CINEMA_TRANSPORT: telegram
-      JARVIS_CFG_TELEGRAM__FILMOBOT_ID: ${JARVIS_CFG_TELEGRAM__FILMOBOT_ID:-}
-      JARVIS_CRED_TELEGRAM__BOT_TOKEN: ${JARVIS_CRED_TELEGRAM__BOT_TOKEN:-}
-      JARVIS_CFG_TELEGRAM__FILMOBOT_USERNAME: ${JARVIS_CFG_TELEGRAM__FILMOBOT_USERNAME:-}
     healthcheck:
       test: ["CMD","node","-e","process.exit(Date.now()-require('node:fs').statSync('/tmp/jarvis-worker').mtimeMs<90000?0:1)"]
       interval: 15s
