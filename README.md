@@ -36,6 +36,8 @@ make test-editor
 
 ## Telegram Mini App на сервере
 
+Для обновления действующего сервера используйте [краткую инструкцию по проверке «Кино»](docs/guides/cinema-release.md). В ней указаны прежние и новые имена env, порядок активации графа и способ вернуть предыдущую публикацию.
+
 Ссылка запуска для пользователей — [JarvisApp в Telegram](https://t.me/assitant_ai_bot/JarvisApp). В настройках этой Mini App у BotFather укажите HTTPS-адрес корня Jarvis. На нём должны открываться и страница, и маршруты `/api/`. Для авторизации нужен токен владельца приложения — бота `@assitant_ai_bot`. [Проверка данных Telegram](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)
 
 Перед первым обновлением существующей установки перенесите настройки в имена из [.env.example](.env.example). Для кнопки «Пересобрать» и `deploy/rebuild.sh` обновите исходный файл `/docker/devin/projects/jarvis/.env`. Скрипт копирует его поверх `.env` в каталоге приложения. Прежний токен авторизации Mini App перенесите в `APP_TELEGRAM_BOT_TOKEN`. Для общего бота с Filmobot задайте из того же источника `JARVIS_CRED_TELEGRAM__BOT_TOKEN`. Все служебные переменные Jarvis используют `APP_`. Общие настройки workflow и защищённые поля подключений используют `JARVIS_CFG_` и `JARVIS_CRED_` соответственно.
